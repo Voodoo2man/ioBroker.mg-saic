@@ -1,4 +1,9 @@
 # Changelog archive
+## 0.1.1 (2026-11-07)
+
+- (Voodoo2man) Lowered the minimum Node.js requirement to 22.22.2.
+- (Voodoo2man) Improved charging datapoint labels and units, enforced safe polling interval limits, and added manufacturer references.
+
 ## 0.1.0 (2026-11-01)
 
 - (Voodoo2man) Reported real-time charging power in kW using the pack current and voltage.

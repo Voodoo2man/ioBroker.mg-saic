@@ -1,8 +1,21 @@
 {
   "common": {
     "name": "mg-saic",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "news": {
+      "0.3.0": {
+        "en": "Reported SAIC API acceptance and success results for commands through text and boolean feedback states.",
+        "de": "Meldete SAIC API-Akzeptanz und Erfolgsergebnisse für Befehle im Text- und Boolean Feedback-Status.",
+        "ru": "Сообщалось о принятии и успешном выполнении команд в текстовых и булевых состояниях обратной связи SAIC API.",
+        "pt": "Relatou a aceitação da API SAIC e o sucesso de comandos por meio de texto e feedback booleano.",
+        "nl": "Gerapporteerde resultaten op het gebied van acceptatie en succes van de SAIC API voor opdrachten via tekst en booleaanse feedbackstatussen.",
+        "fr": "A signalé l'acceptation et le succès de l'API SAIC pour les commandes via du texte et des états booléens.",
+        "it": "Riporta l'accettazione e l'esito positivo dell'API SAIC per i comandi tramite testo e feedback booleano.",
+        "es": "Reportó los resultados de aceptación y éxito de la API de SAIC para los comandos a través de texto y comentarios booleanos",
+        "pl": "Zgłoszono akceptację API SAIC i wyniki sukcesu dla poleceń poprzez tekstowe i logiczne stany sprzężenia zwrotnego.",
+        "uk": "Повідомлялося про результати прийняття та успішності API SAIC для команд за допомогою текстових та булевих станів зворотного зв'язку.",
+        "zh-cn": "通过文本和布尔反馈状态报告了 SAIC API 对命令的接受情况和成功结果。"
+      },
       "0.2.0": {
         "en": "Moved iSmart credentials to ioBroker's credential store; existing users must create a new Login/Password credential and re-enter their login details.",
         "de": "iSmart-Anmeldedaten wurden in den ioBroker-Anmeldedatenspeicher verschoben. Bestehende Nutzer müssen einen neuen Login/Password-Eintrag erstellen und ihre Zugangsdaten erneut eingeben.",
@@ -80,19 +93,6 @@
         "pl": "Zgłoszona moc ładowania w czasie rzeczywistym w kW przy użyciu prądu i napięcia zestawu.\nZastosowano potwierdzone konwersje opłat specyficznych dla profilu.\nObliczono dostępną energię baterii na podstawie poziomu baterii i pojemności użytkowej.",
         "uk": "Повідомляється про потужність зарядки в режимі реального часу в кВт з використанням струму та напруги пакета.\nЗастосовані підтверджені конверсії оплати для конкретного профілю.\nРозрахована доступна енергія акумулятора від рівня заряду батареї та корисної ємності.",
         "zh-cn": "使用电池组电流和电压报告了以 kW 为单位的实时充电功率。\n应用了已确认的特定配置文件充电转换。\n根据电池电量和可用容量计算出可用电池能量。"
-      },
-      "0.0.4": {
-        "en": "Corrected GPS coordinates.\nFixed incorrect datapoint values.\nRemoved duplicate and irrelevant datapoints.\nSet min version of admin to 8.2.0, js-controller 7.2.2, node.js 24",
-        "de": "Korrigierte GPS-Daten.\nFalsche Datenpunktwerte behoben.\nDoppelte und irrelevante Datenpunkte entfernt.\nSetze Admin auf 8.2.0, js-controller 7.2.2, node.js 24",
-        "ru": "Исправлены координаты GPS.\nИсправлены неправильные значения точек данных.\nУдалены повторяющиеся и нерелевантные точки данных.\nУстановите минимальную версию администратора на 8.2.0, js-контроллер 7.2.2, node.js 24",
-        "pt": "Coordenadas GPS corretas.\nValores de dados incorretos.\nRemoveu dados duplicados e irrelevantes.\nDefina min de admin para 8.2.0, js-controller 7.2.2, node.js 24",
-        "nl": "GPS-coördinaten gecorrigeerd.\nOnjuiste datapuntwaarden opgelost.\nDubbele en irrelevante datapunten verwijderd.\nStel de minimale versie van admin in op 8.2.0, js-controller 7.2.2, node.js 24",
-        "fr": "Coordonnées GPS corrigées.\nCorrection de points de données incorrects.\nSuppression des points de données inutiles et dupliqués.\nRéglez Admin sur 8.2.0, js-controller 7.2.2, node.js 24",
-        "it": "Coordinate GPS corrette\nCorretti valori errati per i punti.\nDati duplicati e irrilevanti rimossi.\nImposta admin min a 8.2.0, js-controller 7.2.2, node.js 24",
-        "es": "Coordenadas GPS corregidas\nSe corrigieron valores de datos incorrectos.\nEliminó puntos de datos duplicados e irrelevantes.\nDefina mi versión de admin en 8.2.0, js-controller 7.2.2, node.js 24",
-        "pl": "Poprawione współrzędne GPS.\nNaprawiono nieprawidłowe wartości punktów danych.\nUsunięto zduplikowane i nieistotne punkty danych.\nUstaw minimalną wersję administratora na 8.2.0, js-controller 7.2.2, node.js 24",
-        "uk": "Виправлені координати GPS.\nВиправлені неправильні значення точки даних.\nВидалені дублікати та невідповідні точки даних.\nВстановіть мінімальну версію адміністратора на 8.2.0, js-контролер 7.2.2, node.js 24",
-        "zh-cn": "更正了 GPS 坐标。\n修复了不正确的数据点值。\n删除了重复和不相关的数据点。\n将 admin 的最小版本设置为 8.2.0、js-controller 7.2.2、node.js 24"
       }
     },
     "titleLang": {

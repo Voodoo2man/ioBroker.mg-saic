@@ -52,7 +52,7 @@ The adapter is published on npm and available from ioBroker's Stable adapter rep
 
 ## Changelog
 
-### **WORK IN PROGRESS**
+### 0.3.0 (2026-11-28)
 
 - (Voodoo2man) Reported SAIC API acceptance and success results for commands through text and boolean feedback states.
 
@@ -73,11 +73,6 @@ The adapter is published on npm and available from ioBroker's Stable adapter rep
 - (Voodoo2man) Prevented unsafe or case-colliding API fields and vehicle IDs from creating duplicate datapoints, kept status IDs stable across field-casing changes, scheduled polling after each completed cycle while honoring queued manual refreshes, and removed an unused cloud-backend translation.
 - (Voodoo2man) Replaced untrusted cloud error text with English code-based diagnostics and standardized the product title as MG/SAIC across locales.
 - (Voodoo2man) Reused dynamic charging datapoints across field-name casing changes and normalized known status fields.
-
-### 0.1.1 (2026-11-07)
-
-- (Voodoo2man) Lowered the minimum Node.js requirement to 22.22.2.
-- (Voodoo2man) Improved charging datapoint labels and units, enforced safe polling interval limits, and added manufacturer references.
 
 Older changelog entries are available in [CHANGELOG_OLD.md](CHANGELOG_OLD.md).
 
