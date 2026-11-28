@@ -54,6 +54,13 @@ import {
 	resolveVehicleStatusFieldId,
 } from './status-metadata';
 import { getChargingFieldName, getRuntimeName } from './runtime-translations';
+import {
+	CommandFeedbackSequence,
+	findInProgressCommandFeedback,
+	formatCommandFeedback,
+	isCommandSuccessful,
+	type CommandFeedbackStatus,
+} from './command-feedback';
 import { indexExistingVehicleObjectIds, resolveVehicleObjectId } from './vehicle-object-ids';
 
 const chargingGroups = [
@@ -146,6 +153,17 @@ const settingInputsByAction: Record<SettingAction, string[]> = {
 	batteryHeatingScheduleApply: ['batteryHeatingScheduleEnabled', 'batteryHeatingScheduleStart'],
 };
 
+const commandFeedbackCommandIds = [
+	...vehicleCommands.map(({ id }) => id),
+	...settingActions.map(({ id }) => id),
+	'driverSeatHeatLevel',
+	'passengerSeatHeatLevel',
+	...(['Off', 'Low', 'Medium', 'High'] as const).flatMap(level => [
+		`driverSeatHeat${level}`,
+		`passengerSeatHeat${level}`,
+	]),
+];
+
 const EXPOSE_SOURCE_STATUS_DATAPOINTS = false;
 const PENDING_SETTING_EDITS_FILE = 'pending-setting-edits.json';
 
@@ -190,11 +208,21 @@ class MgSaic extends utils.Adapter {
 	private readonly lastStatusTimes = new Map<string, number>();
 	private readonly lastCanonicalStatusTimes = new Map<string, number>();
 	private readonly vehicleCommandsInProgress = new Set<string>();
+	private readonly commandFeedbackSequence = new CommandFeedbackSequence();
 	private readonly pendingSettingEdits = new Map<string, number>();
 	private pendingSettingEditsWrite: Promise<void> = Promise.resolve();
 	private settingEditSequence = 0;
+	private runtimeLanguage = 'en';
 
 	private async onReady(): Promise<void> {
+		if (this.stopping) {
+			return;
+		}
+		await this.loadRuntimeLanguage();
+		if (this.stopping) {
+			return;
+		}
+		await this.recoverInterruptedCommandFeedback();
 		if (this.stopping) {
 			return;
 		}
@@ -639,6 +667,18 @@ class MgSaic extends utils.Adapter {
 		}
 	}
 
+	private async loadRuntimeLanguage(): Promise<void> {
+		try {
+			const systemConfig = await this.getForeignObjectAsync('system.config');
+			const language = systemConfig?.common?.language;
+			if (typeof language === 'string') {
+				this.runtimeLanguage = language;
+			}
+		} catch {
+			this.runtimeLanguage = 'en';
+		}
+	}
+
 	private onStateChange(id: string, state: ioBroker.State | null | undefined): void {
 		if (this.stopping) {
 			return;
@@ -823,23 +863,106 @@ class MgSaic extends utils.Adapter {
 		return vehicleCommandPath(this.getVehicleObjectId(vin), id);
 	}
 
+	private async writeCommandFeedbackStates(commandsPath: string, text: string, succeeded: boolean): Promise<void> {
+		const writes = await Promise.allSettled([
+			Promise.resolve().then(() => this.setStateAsync(`${commandsPath}.lastCommand`, { val: text, ack: true })),
+			Promise.resolve().then(() =>
+				this.setStateAsync(`${commandsPath}.lastCommandSucceeded`, { val: succeeded, ack: true }),
+			),
+		]);
+		const failedWrite = writes.find(write => write.status === 'rejected');
+		if (failedWrite?.status === 'rejected') {
+			throw failedWrite.reason;
+		}
+	}
+
+	private async recoverInterruptedCommandFeedback(): Promise<void> {
+		const namespacePrefix = `${this.namespace}.`;
+		try {
+			const objects = await this.getObjectListAsync({
+				startkey: `${namespacePrefix}vehicles.`,
+				endkey: `${namespacePrefix}vehicles.\u9999`,
+			});
+			for (const row of objects.rows) {
+				if (this.stopping) {
+					return;
+				}
+				if (row.value.type !== 'state' || !row.id.endsWith('.commands.lastCommand')) {
+					continue;
+				}
+				const stateId = row.id.slice(namespacePrefix.length);
+				try {
+					const state = await this.getStateAsync(stateId);
+					const commandId = findInProgressCommandFeedback(state?.val, commandFeedbackCommandIds);
+					if (!commandId) {
+						continue;
+					}
+					const commandsPath = stateId.slice(0, -'.lastCommand'.length);
+					await this.writeCommandFeedbackStates(
+						commandsPath,
+						formatCommandFeedback(commandId, 'interrupted', this.runtimeLanguage),
+						false,
+					);
+				} catch (error) {
+					const details = error instanceof Error ? error.message : 'Unknown state error';
+					this.log.warn(`Could not recover interrupted command feedback for ${stateId}: ${details}`);
+				}
+			}
+		} catch (error) {
+			const details = error instanceof Error ? error.message : 'Unknown object-list error';
+			this.log.warn(`Could not scan for interrupted command feedback: ${details}`);
+		}
+	}
+
+	private async setLastCommandFeedback(
+		vin: string,
+		commandId: string,
+		status: CommandFeedbackStatus,
+		attempt: number,
+	): Promise<void> {
+		const commandsPath = `vehicles.${this.getVehicleObjectId(vin)}.commands`;
+		try {
+			await this.commandFeedbackSequence.writeIfCurrent(vin, attempt, async () => {
+				if (this.stopping) {
+					return;
+				}
+				await this.writeCommandFeedbackStates(
+					commandsPath,
+					formatCommandFeedback(commandId, status, this.runtimeLanguage),
+					isCommandSuccessful(status),
+				);
+			});
+		} catch {
+			this.log.warn('Could not update last API command feedback');
+		}
+	}
+
 	private async executeSeatHeating(
 		vin: string,
 		seat: 'driver' | 'passenger',
 		value: ioBroker.StateValue,
 	): Promise<void> {
 		const stateId = this.vehicleCommandStatePath(vin, `${seat}SeatHeatLevel`);
+		const commandId = `${seat}SeatHeatLevel`;
+		const attempt = this.commandFeedbackSequence.beginAttempt(vin);
 		if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 3) {
+			const feedbackUpdate = this.setLastCommandFeedback(vin, commandId, 'failed', attempt);
 			await this.setStateAsync(stateId, { ack: true });
+			await feedbackUpdate;
 			this.log.warn(`Ignored ${seat} seat heating level for ${vin}: expected an integer from 0 to 3`);
 			return;
 		}
 		if (this.vehicleCommandsInProgress.has(vin)) {
+			const feedbackUpdate = this.setLastCommandFeedback(vin, commandId, 'failed', attempt);
 			await this.setStateAsync(stateId, { ack: true });
+			await feedbackUpdate;
 			this.log.warn(`Ignored ${seat} seat heating for ${vin}: another vehicle command is still running`);
 			return;
 		}
+		const levelCommandId = `${seat}SeatHeat${(['Off', 'Low', 'Medium', 'High'] as const)[value]}`;
 		this.vehicleCommandsInProgress.add(vin);
+		await this.setLastCommandFeedback(vin, levelCommandId, 'inProgress', attempt);
+		let apiAccepted = false;
 		try {
 			if (!this.client || !this.loginOptions) {
 				throw new Error('SAIC client is not initialized');
@@ -855,10 +978,15 @@ class MgSaic extends utils.Adapter {
 				value,
 				this.abortController.signal,
 			);
+			apiAccepted = true;
+			await this.setLastCommandFeedback(vin, levelCommandId, 'apiConfirmed', attempt);
 			await this.setStateAsync(stateId, { val: value, ack: true });
 			this.log.info(`SAIC ${seat} seat heating level ${value} completed for ${vin}`);
 		} catch (error) {
 			if (!this.stopping) {
+				if (!apiAccepted) {
+					await this.setLastCommandFeedback(vin, levelCommandId, 'failed', attempt);
+				}
 				await this.setStateAsync(stateId, { val: value, ack: true });
 				const details = error instanceof Error ? error.message : 'Unknown command error';
 				this.log.warn(`SAIC ${seat} seat heating failed for ${vin}: ${details}`);
@@ -876,14 +1004,18 @@ class MgSaic extends utils.Adapter {
 				.filter(settingId => this.pendingSettingEdits.has(settingId))
 				.map(settingId => [settingId, this.pendingSettingEdits.get(settingId)!]),
 		);
+		const attempt = this.commandFeedbackSequence.beginAttempt(vin);
 		if (this.vehicleCommandsInProgress.has(vin)) {
+			const feedbackUpdate = this.setLastCommandFeedback(vin, action, 'failed', attempt);
 			await this.setStateAsync(stateId, { val: false, ack: true });
+			await feedbackUpdate;
 			this.log.warn(`Ignored ${action} for ${vin}: another vehicle command is still running`);
 			return;
 		}
 		this.vehicleCommandsInProgress.add(vin);
 		try {
 			await this.setStateAsync(stateId, { val: false, ack: true });
+			await this.setLastCommandFeedback(vin, action, 'inProgress', attempt);
 			if (!this.client || !this.loginOptions) {
 				throw new Error('SAIC client is not initialized');
 			}
@@ -898,6 +1030,7 @@ class MgSaic extends utils.Adapter {
 				setting,
 				this.abortController.signal,
 			);
+			await this.setLastCommandFeedback(vin, action, 'apiConfirmed', attempt);
 			const clearedEdits: Array<[string, number]> = [];
 			for (const [settingId, version] of editVersions) {
 				if (this.pendingSettingEdits.get(settingId) === version) {
@@ -921,6 +1054,7 @@ class MgSaic extends utils.Adapter {
 			this.log.info(`SAIC ${action} completed for ${vin}`);
 		} catch (error) {
 			if (!this.stopping) {
+				await this.setLastCommandFeedback(vin, action, 'failed', attempt);
 				const details = error instanceof Error ? error.message : 'Unknown settings error';
 				this.log.warn(`SAIC ${action} failed for ${vin}: ${details}`);
 			}
@@ -979,14 +1113,18 @@ class MgSaic extends utils.Adapter {
 
 	private async executeVehicleCommand(vin: string, command: SaicVehicleCommand): Promise<void> {
 		const stateId = this.vehicleCommandStatePath(vin, command);
+		const attempt = this.commandFeedbackSequence.beginAttempt(vin);
 		if (this.vehicleCommandsInProgress.has(vin)) {
+			const feedbackUpdate = this.setLastCommandFeedback(vin, command, 'failed', attempt);
 			await this.setStateAsync(stateId, { val: false, ack: true });
+			await feedbackUpdate;
 			this.log.warn(`Ignored ${command} command for ${vin}: another vehicle command is still running`);
 			return;
 		}
 		this.vehicleCommandsInProgress.add(vin);
 		try {
 			await this.setStateAsync(stateId, { val: false, ack: true });
+			await this.setLastCommandFeedback(vin, command, 'inProgress', attempt);
 			if (!this.client || !this.loginOptions) {
 				throw new Error('SAIC client is not initialized');
 			}
@@ -1000,9 +1138,11 @@ class MgSaic extends utils.Adapter {
 				command,
 				this.abortController.signal,
 			);
+			await this.setLastCommandFeedback(vin, command, 'apiConfirmed', attempt);
 			this.log.info(`SAIC ${command} command completed for ${vin}`);
 		} catch (error) {
 			if (!this.stopping) {
+				await this.setLastCommandFeedback(vin, command, 'failed', attempt);
 				const details = error instanceof Error ? error.message : 'Unknown command error';
 				this.log.warn(`SAIC ${command} command failed for ${vin}: ${details}`);
 			}
@@ -1422,6 +1562,42 @@ class MgSaic extends utils.Adapter {
 				native: {},
 			});
 			await this.extendObjectAsync(groupId, { common: { name: groupName } });
+		}
+		const lastCommandId = `${commandsId}.lastCommand`;
+		const lastCommandCommon: ioBroker.StateCommon = {
+			name: getRuntimeName('lastCommand'),
+			type: 'string',
+			role: 'text',
+			read: true,
+			write: false,
+		};
+		await this.setObjectNotExistsAsync(lastCommandId, {
+			type: 'state',
+			common: lastCommandCommon,
+			native: {},
+		});
+		await this.extendObjectAsync(lastCommandId, { common: lastCommandCommon });
+		const lastCommandState = await this.getStateAsync(lastCommandId);
+		if (!lastCommandState || lastCommandState.val === null) {
+			await this.setStateAsync(lastCommandId, { val: '', ack: true });
+		}
+		const lastCommandSucceededId = `${commandsId}.lastCommandSucceeded`;
+		const lastCommandSucceededCommon: ioBroker.StateCommon = {
+			name: getRuntimeName('lastCommandSucceeded'),
+			type: 'boolean',
+			role: 'indicator',
+			read: true,
+			write: false,
+		};
+		await this.setObjectNotExistsAsync(lastCommandSucceededId, {
+			type: 'state',
+			common: lastCommandSucceededCommon,
+			native: {},
+		});
+		await this.extendObjectAsync(lastCommandSucceededId, { common: lastCommandSucceededCommon });
+		const lastCommandSucceededState = await this.getStateAsync(lastCommandSucceededId);
+		if (!lastCommandSucceededState || typeof lastCommandSucceededState.val !== 'boolean') {
+			await this.setStateAsync(lastCommandSucceededId, { val: false, ack: true });
 		}
 		for (const command of vehicleCommands) {
 			const commandId = this.vehicleCommandStatePath(vehicle.vin, command.id);

@@ -28,7 +28,7 @@ For manufacturer information, see [MG Motor](https://www.mgmotor.eu/) and [SAIC 
 2. Select the account region, login type (email or phone number), and the matching custom Login/Password credential from the credential store. The credential's login must be the iSmart email address or phone number; the password is stored centrally. For phone login, also enter the phone country calling code in the adapter settings.
 3. Set the status polling interval to 60 seconds or more. The default is 1800 seconds.
 4. Save the settings and start the instance. Vehicles available to the account appear under `vehicles.<VIN>`.
-   Existing vehicle object IDs are reused if the cloud API changes the VIN casing. Device labels use the localized generic vehicle name; the VIN, brand, model, and other available vehicle metadata are provided as read-only states.
+   Existing vehicle object IDs are reused if the cloud API changes the VIN casing. Device labels use the localized generic vehicle name; the VIN, brand, model, and other available vehicle metadata are provided as read-only states. The read-only text state `vehicles.<VIN>.commands.lastCommand` reports the SAIC API's response to the most recent command or action. The matching boolean state `vehicles.<VIN>.commands.lastCommandSucceeded` is `true` when the API accepts the request and returns a successful result; it is `false` while a request is in progress or after an API failure. The last result is retained across adapter restarts. This reflects SAIC's API response and does not independently verify that the vehicle physically completed the action. If the adapter stops before recording a response, startup marks the request as interrupted with an unknown outcome and sets `lastCommandSucceeded` to `false`.
 
 The adapter does not import previously saved native login or password values. On startup it clears those deprecated fields; configure a central Login/Password credential before the adapter can connect.
 
@@ -36,12 +36,13 @@ The adapter does not import previously saved native login or password values. On
 
 - Connects ioBroker to the iSmart cloud service and retrieves vehicle status.
 - Provides remote controls for supported vehicle functions.
+- Reports whether the SAIC API accepted remote commands, settings actions, and seat-heating changes and returned a successful result. Each vehicle's read-only `commands.lastCommand` text state describes the API response, while `commands.lastCommandSucceeded` is `true` on API success and `false` while the request is pending or after failure, or when an interrupted request has an unknown outcome. This is confirmation from SAIC's API and does not independently verify physical completion by the vehicle.
 - Supports climate, heating, and charging features where available for the vehicle.
 - Omits unrecognized free-form charging text while retaining numeric measurements and validated charging-point identifiers.
 
 ## Installation
 
-The adapter is published on npm and available from ioBroker's Latest adapter repository.
+The adapter is published on npm and available from ioBroker's Stable adapter repository.
 
 ## Support
 
@@ -50,6 +51,10 @@ The adapter is published on npm and available from ioBroker's Latest adapter rep
 </a>
 
 ## Changelog
+
+### **WORK IN PROGRESS**
+
+- (Voodoo2man) Reported SAIC API acceptance and success results for commands through text and boolean feedback states.
 
 ### 0.2.0 (2026-11-28)
 
