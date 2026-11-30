@@ -117,6 +117,18 @@ export interface SaicChargingStatus {
 	rvsChargeStatus: Record<string, number | string | undefined>;
 }
 
+/** Optional limits and hooks for newly initiated live vehicle-status requests. */
+export interface VehicleStatusRequestOptions {
+	/** Maximum number of live requests, including the first attempt. Defaults to five. */
+	maxAttempts?: number;
+	/** Checked before and after the async attempt hook, but not during event-id polling. */
+	canStartAttempt?: () => boolean;
+	/** Asynchronous preparation before each new live request. */
+	onAttempt?: (attempt: number) => void | Promise<void>;
+	/** Synchronously called after the final policy check and before each live request. */
+	onAttemptStarted?: (attempt: number) => void;
+}
+
 /** Supported remote actions exposed by this adapter. */
 export type SaicVehicleCommand =
 	| 'lock'
@@ -268,6 +280,14 @@ class RetryableVehicleStatusError extends Error {}
 class SaicBodyReadError extends Error {}
 /** SAIC code 4 indicates that the remote vehicle instruction could not be executed. */
 export class SaicRemoteInstructionError extends Error {}
+/** An automatic live request was stopped because its polling policy changed. */
+export class SaicVehicleStatusPolicyError extends Error {
+	public constructor() {
+		super('Automatic SAIC vehicle status request was cancelled because polling policy changed');
+		this.name = 'SaicVehicleStatusPolicyError';
+	}
+}
+
 /** HTTP status failure returned by SAIC. */
 export class SaicHttpError extends Error {
 	/**
@@ -585,20 +605,36 @@ export class SaicApiClient {
 	 * @param accessToken Token returned by {@link login}.
 	 * @param vin Vehicle identification number.
 	 * @param signal Optional caller cancellation signal.
+	 * @param requestOptions Optional retry and per-attempt policy.
 	 */
 	public async getVehicleStatus(
 		options: SaicLoginOptions,
 		accessToken: string,
 		vin: string,
 		signal?: AbortSignal,
+		requestOptions?: VehicleStatusRequestOptions,
 	): Promise<SaicVehicleStatus> {
+		const maxAttempts = requestOptions?.maxAttempts ?? 5;
+		if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 5) {
+			throw new Error('Maximum live status attempts must be an integer between 1 and 5');
+		}
 		let lastError: unknown;
-		for (let attempt = 1; attempt <= 5; attempt++) {
+		for (let attempt = 1; attempt <= maxAttempts; attempt++) {
 			if (signal?.aborted) {
 				throw signal.reason;
 			}
+			if (requestOptions?.canStartAttempt && !requestOptions.canStartAttempt()) {
+				throw new SaicVehicleStatusPolicyError();
+			}
+			if (requestOptions?.onAttempt) {
+				await requestOptions.onAttempt(attempt);
+			}
+			if (requestOptions?.canStartAttempt && !requestOptions.canStartAttempt()) {
+				throw new SaicVehicleStatusPolicyError();
+			}
+			requestOptions?.onAttemptStarted?.(attempt);
 			try {
-				this.debug(`Live status request for ${vin}: attempt ${attempt}/5`);
+				this.debug(`Live status request for ${vin}: attempt ${attempt}/${maxAttempts}`);
 				return await this.requestVehicleStatus(options, accessToken, vin, '/vehicle/status', true, signal);
 			} catch (error) {
 				if (signal?.aborted) {
@@ -609,9 +645,9 @@ export class SaicApiClient {
 				}
 				lastError = error;
 				this.debug(
-					`Live status request for ${vin} failed on attempt ${attempt}/5: ${this.errorMessage(error)}`,
+					`Live status request for ${vin} failed on attempt ${attempt}/${maxAttempts}: ${this.errorMessage(error)}`,
 				);
-				if (attempt < 5) {
+				if (attempt < maxAttempts) {
 					this.debug(`Retrying live status request for ${vin} in 15 seconds`);
 					await this.wait(15_000, signal);
 				}

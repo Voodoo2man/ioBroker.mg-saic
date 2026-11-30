@@ -1,8 +1,34 @@
 import { expect } from 'chai';
-import { getChargingFieldName, getRuntimeName, supportedLanguages } from './runtime-translations';
+import { getChargingFieldName, getPollingModeStates, getRuntimeName, supportedLanguages } from './runtime-translations';
 import type { VehicleStatusGroup } from './status-metadata';
 
 describe('runtime command translations', () => {
+	it('provides localized labels for every runtime polling mode', () => {
+		const modes = [
+			'standard',
+			'powerSaving',
+			'powerSavingLevel1',
+			'powerSavingLevel2',
+			'powerSavingLevel3',
+			'powerSavingLevel4',
+			'powerSavingLevel5',
+		] as const;
+		for (const language of supportedLanguages) {
+			const states = getPollingModeStates(language);
+			expect(Object.keys(states)).to.deep.equal(modes);
+			for (const mode of modes) {
+				expect(states[mode], `${mode} (${language})`).to.be.a('string').and.not.empty;
+				expect(states[mode], `${mode} (${language})`).not.to.equal(mode);
+			}
+		}
+		expect(getPollingModeStates('de')).to.include({
+			standard: 'Standard',
+			powerSaving: 'Erweitert (manuell)',
+			powerSavingLevel1: 'Stufe 1',
+			powerSavingLevel5: 'Stufe 5',
+		});
+	});
+
 	it('provides separate translation keys for status and command groups', () => {
 		const statusGroups: VehicleStatusGroup[] = [
 			'driving',

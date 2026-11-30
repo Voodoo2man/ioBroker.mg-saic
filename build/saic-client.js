@@ -21,6 +21,7 @@ __export(saic_client_exports, {
   SaicApiClient: () => SaicApiClient,
   SaicHttpError: () => SaicHttpError,
   SaicRemoteInstructionError: () => SaicRemoteInstructionError,
+  SaicVehicleStatusPolicyError: () => SaicVehicleStatusPolicyError,
   climateTemperatureToIndex: () => climateTemperatureToIndex,
   getClimateTemperatureRange: () => getClimateTemperatureRange,
   isVehicleStatusNotOlder: () => isVehicleStatusNotOlder,
@@ -103,6 +104,12 @@ class RetryableVehicleStatusError extends Error {
 class SaicBodyReadError extends Error {
 }
 class SaicRemoteInstructionError extends Error {
+}
+class SaicVehicleStatusPolicyError extends Error {
+  constructor() {
+    super("Automatic SAIC vehicle status request was cancelled because polling policy changed");
+    this.name = "SaicVehicleStatusPolicyError";
+  }
 }
 class SaicHttpError extends Error {
   /**
@@ -367,15 +374,31 @@ class SaicApiClient {
    * @param accessToken Token returned by {@link login}.
    * @param vin Vehicle identification number.
    * @param signal Optional caller cancellation signal.
+   * @param requestOptions Optional retry and per-attempt policy.
    */
-  async getVehicleStatus(options, accessToken, vin, signal) {
+  async getVehicleStatus(options, accessToken, vin, signal, requestOptions) {
+    var _a, _b;
+    const maxAttempts = (_a = requestOptions == null ? void 0 : requestOptions.maxAttempts) != null ? _a : 5;
+    if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 5) {
+      throw new Error("Maximum live status attempts must be an integer between 1 and 5");
+    }
     let lastError;
-    for (let attempt = 1; attempt <= 5; attempt++) {
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (signal == null ? void 0 : signal.aborted) {
         throw signal.reason;
       }
+      if ((requestOptions == null ? void 0 : requestOptions.canStartAttempt) && !requestOptions.canStartAttempt()) {
+        throw new SaicVehicleStatusPolicyError();
+      }
+      if (requestOptions == null ? void 0 : requestOptions.onAttempt) {
+        await requestOptions.onAttempt(attempt);
+      }
+      if ((requestOptions == null ? void 0 : requestOptions.canStartAttempt) && !requestOptions.canStartAttempt()) {
+        throw new SaicVehicleStatusPolicyError();
+      }
+      (_b = requestOptions == null ? void 0 : requestOptions.onAttemptStarted) == null ? void 0 : _b.call(requestOptions, attempt);
       try {
-        this.debug(`Live status request for ${vin}: attempt ${attempt}/5`);
+        this.debug(`Live status request for ${vin}: attempt ${attempt}/${maxAttempts}`);
         return await this.requestVehicleStatus(options, accessToken, vin, "/vehicle/status", true, signal);
       } catch (error) {
         if (signal == null ? void 0 : signal.aborted) {
@@ -386,9 +409,9 @@ class SaicApiClient {
         }
         lastError = error;
         this.debug(
-          `Live status request for ${vin} failed on attempt ${attempt}/5: ${this.errorMessage(error)}`
+          `Live status request for ${vin} failed on attempt ${attempt}/${maxAttempts}: ${this.errorMessage(error)}`
         );
-        if (attempt < 5) {
+        if (attempt < maxAttempts) {
           this.debug(`Retrying live status request for ${vin} in 15 seconds`);
           await this.wait(15e3, signal);
         }
@@ -1160,6 +1183,7 @@ class SaicApiClient {
   SaicApiClient,
   SaicHttpError,
   SaicRemoteInstructionError,
+  SaicVehicleStatusPolicyError,
   climateTemperatureToIndex,
   getClimateTemperatureRange,
   isVehicleStatusNotOlder,

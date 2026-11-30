@@ -1426,6 +1426,108 @@ describe('SaicApiClient vehicle status', () => {
 		expect(waitDurations).to.deep.equal([...Array(3).fill(10_000), 15_000]);
 	});
 
+	it('applies attempt limits and checks polling policy before every new live request', async () => {
+		let callCount = 0;
+		let allowAnotherAttempt = true;
+		const attempts: number[] = [];
+		const waitDurations: number[] = [];
+		const timeout = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+		const client = new SaicApiClient(
+			() => {
+				callCount += 1;
+				return callCount === 1
+					? Promise.reject(timeout)
+					: Promise.resolve(new Response('{"code":0,"data":{"basicVehicleStatus":{"lockStatus":1}}}'));
+			},
+			Date.now,
+			milliseconds => {
+				waitDurations.push(milliseconds);
+				return Promise.resolve();
+			},
+		);
+
+		expect(
+			await client.getVehicleStatus(options, 'test-access-token', 'LSJWH4095RN166487', undefined, {
+				maxAttempts: 2,
+				canStartAttempt: () => allowAnotherAttempt,
+				onAttempt: attempt => {
+					attempts.push(attempt);
+				},
+			}),
+		).to.deep.equal({ basicVehicleStatus: { lockStatus: 1 } });
+		expect(callCount).to.equal(2);
+		expect(attempts).to.deep.equal([1, 2]);
+		expect(waitDurations).to.deep.equal([15_000]);
+
+		callCount = 0;
+		attempts.length = 0;
+		waitDurations.length = 0;
+		let startedAttempts = 0;
+		try {
+			await client.getVehicleStatus(options, 'test-access-token', 'LSJWH4095RN166487', undefined, {
+				maxAttempts: 2,
+				canStartAttempt: () => allowAnotherAttempt,
+				onAttempt: attempt => {
+					attempts.push(attempt);
+				},
+				onAttemptStarted: () => {
+					startedAttempts += 1;
+					allowAnotherAttempt = false;
+				},
+			});
+			expect.fail('Expected changed polling policy to cancel the retry');
+		} catch (error) {
+			expect((error as Error).name).to.equal('SaicVehicleStatusPolicyError');
+		}
+		expect(callCount).to.equal(1);
+		expect(attempts).to.deep.equal([1]);
+		expect(startedAttempts).to.equal(1);
+		expect(waitDurations).to.deep.equal([15_000]);
+
+		callCount = 0;
+		attempts.length = 0;
+		waitDurations.length = 0;
+		allowAnotherAttempt = true;
+		startedAttempts = 0;
+		try {
+			await client.getVehicleStatus(options, 'test-access-token', 'LSJWH4095RN166487', undefined, {
+				maxAttempts: 1,
+				canStartAttempt: () => allowAnotherAttempt,
+				onAttempt: () => {
+					allowAnotherAttempt = false;
+				},
+				onAttemptStarted: () => {
+					startedAttempts += 1;
+				},
+			});
+			expect.fail('Expected a policy change during preparation to cancel the request');
+		} catch (error) {
+			expect((error as Error).name).to.equal('SaicVehicleStatusPolicyError');
+		}
+		expect(callCount).to.equal(0);
+		expect(startedAttempts).to.equal(0);
+		expect(waitDurations).to.deep.equal([]);
+
+		callCount = 0;
+		attempts.length = 0;
+		waitDurations.length = 0;
+		allowAnotherAttempt = true;
+		try {
+			await client.getVehicleStatus(options, 'test-access-token', 'LSJWH4095RN166487', undefined, {
+				maxAttempts: 1,
+				onAttempt: attempt => {
+					attempts.push(attempt);
+				},
+			});
+			expect.fail('Expected one-attempt retry limit to propagate the timeout');
+		} catch (error) {
+			expect((error as Error).message).to.contain('request failed before a response');
+		}
+		expect(callCount).to.equal(1);
+		expect(attempts).to.deep.equal([1]);
+		expect(waitDurations).to.deep.equal([]);
+	});
+
 	it('retries timed-out live HTTP waits until a response is received', async () => {
 		let callCount = 0;
 		const waitDurations: number[] = [];
