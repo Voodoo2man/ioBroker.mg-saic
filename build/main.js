@@ -25,6 +25,8 @@ var utils = __toESM(require("@iobroker/adapter-core"));
 var import_promises = require("node:fs/promises");
 var import_node_path = require("node:path");
 var import_config = require("./config");
+var import_power_saving_polling = require("./power-saving-polling");
+var import_vehicle_polling_policy = require("./vehicle-polling-policy");
 var import_credentials = require("./credentials");
 var import_initialization_retry = require("./initialization-retry");
 var import_saic_client = require("./saic-client");
@@ -124,6 +126,59 @@ const commandFeedbackCommandIds = [
 ];
 const EXPOSE_SOURCE_STATUS_DATAPOINTS = false;
 const PENDING_SETTING_EDITS_FILE = "pending-setting-edits.json";
+const POLLING_RUNTIME_OVERRIDES_STATE = "polling.internal.runtimeOverrides";
+const POLLING_RUNTIME_OVERRIDE_VERSION = 2;
+const VEHICLE_POLLING_TIMESTAMP_STATES_WITHOUT_UNIT = /* @__PURE__ */ new Set([
+  "stateSince",
+  "lastActivity",
+  "lastCacheUpdate",
+  "nextLiveUpdate",
+  "nextCacheUpdate",
+  "backoffUntil"
+]);
+const POLLING_MODES = [
+  "standard",
+  "powerSaving",
+  "powerSavingLevel1",
+  "powerSavingLevel2",
+  "powerSavingLevel3",
+  "powerSavingLevel4",
+  "powerSavingLevel5"
+];
+const pollingRuntimeStateToField = {
+  cacheInterval: "powerSavingCacheIntervalSeconds",
+  activeInterval: "powerSavingActiveIntervalSeconds",
+  parkedInterval: "powerSavingParkedIntervalMinutes",
+  afterShutdownInterval: "powerSavingAfterShutdownIntervalSeconds",
+  afterShutdownGrace: "powerSavingAfterShutdownGraceSeconds",
+  maxLiveAttempts: "powerSavingMaxLiveAttempts",
+  eventsEnabled: "powerSavingEventsEnabled",
+  eventInterval: "powerSavingEventIntervalSeconds",
+  refreshAfterCommand: "powerSavingRefreshAfterCommand"
+};
+const POWER_SAVING_NATIVE_FIELDS = [
+  "pollingMode",
+  "powerSavingCacheIntervalSeconds",
+  "powerSavingActiveIntervalSeconds",
+  "powerSavingAfterShutdownIntervalSeconds",
+  "powerSavingAfterShutdownGraceSeconds",
+  "powerSavingParkedIntervalMinutes",
+  "powerSavingMaxLiveAttempts",
+  "powerSavingEventsEnabled",
+  "powerSavingEventIntervalSeconds",
+  "powerSavingRefreshAfterCommand"
+];
+function isPollingMode(value) {
+  return typeof value === "string" && POLLING_MODES.includes(value);
+}
+function formatUtcDateTime(value) {
+  const timestamp = typeof value === "number" ? value : typeof value === "string" && /(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? Date.parse(value) : Number.NaN;
+  if (!Number.isFinite(timestamp)) {
+    return "";
+  }
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString();
+}
 class MgSaic extends utils.Adapter {
   constructor(options = {}) {
     super({
@@ -161,6 +216,15 @@ class MgSaic extends utils.Adapter {
   pendingSettingEditsWrite = Promise.resolve();
   settingEditSequence = 0;
   runtimeLanguage = "en";
+  nativePollingMode = "standard";
+  nativePollingConfig;
+  effectivePollingConfig;
+  pollingOverrides = {};
+  pollingCoordinator = new import_power_saving_polling.PowerSavingPollingCoordinator();
+  pendingCommandRefreshVins = /* @__PURE__ */ new Set();
+  pollingGeneration = 0;
+  pollingModeGeneration = 0;
+  manualRefreshPending = false;
   async onReady() {
     var _a, _b, _c;
     if (this.stopping) {
@@ -175,10 +239,13 @@ class MgSaic extends utils.Adapter {
       return;
     }
     const config = this.config;
+    this.nativePollingMode = isPollingMode(config.pollingMode) ? config.pollingMode : "standard";
+    this.nativePollingConfig = (0, import_config.normalizeConfig)(config);
+    this.effectivePollingConfig = this.nativePollingConfig;
     await this.extendObjectAsync("info", { common: { name: (0, import_runtime_translations.getRuntimeName)("info") } });
     await this.extendObjectAsync("info.backend", { common: { name: (0, import_runtime_translations.getRuntimeName)("backend") } });
     await this.extendObjectAsync("info.connection", { common: { name: (0, import_runtime_translations.getRuntimeName)("connection") } });
-    await this.extendObjectAsync("info.lastError", { common: { name: (0, import_runtime_translations.getRuntimeName)("lastError") } });
+    await this.extendObjectAsync("info.lastError", { common: { name: (0, import_runtime_translations.getRuntimeName)("initializationError") } });
     try {
       await this.migrateLegacyPendingSettingEdits();
     } catch (error) {
@@ -215,6 +282,10 @@ class MgSaic extends utils.Adapter {
       return;
     }
     this.subscribeStates("commands.refresh");
+    await this.initializePollingRuntime();
+    if (this.stopping) {
+      return;
+    }
     await this.setState("info.connection", false, true);
     await this.setState("info.backend", ((_a = config.region) == null ? void 0 : _a.trim()) || "not configured", true);
     if (!await this.clearDeprecatedCredentials()) {
@@ -223,7 +294,7 @@ class MgSaic extends utils.Adapter {
       this.scheduleInitializationRetry();
       return;
     }
-    const errors = (0, import_config.validateConfig)(config);
+    const errors = (0, import_config.validateConfig)({ ...config, ...this.pollingOverrides });
     await this.setState("info.lastError", errors.join("; "), true);
     if (errors.length) {
       this.log.warn(`Configuration is incomplete: ${errors.join("; ")}`);
@@ -292,6 +363,7 @@ class MgSaic extends utils.Adapter {
         }
         await this.delObjectAsync(`vehicles.${vehicleObjectId}.canonicalStatus`, { recursive: true });
       }
+      await this.initializePowerSavingVehicles();
       try {
         await this.restorePendingSettingEdits();
       } catch (error) {
@@ -336,6 +408,340 @@ class MgSaic extends utils.Adapter {
         void this.onReady();
       }
     }, retryDelayMs);
+  }
+  async initializePollingRuntime() {
+    const nativeConfig = this.nativePollingConfig;
+    if (!nativeConfig) {
+      return;
+    }
+    await this.delObjectAsync("polling.powerSavingMode");
+    await this.setObjectNotExistsAsync("polling", {
+      type: "channel",
+      common: { name: (0, import_runtime_translations.getRuntimeName)("polling") },
+      native: {}
+    });
+    await this.extendObjectAsync("polling", { common: { name: (0, import_runtime_translations.getRuntimeName)("polling") } });
+    await this.setObjectNotExistsAsync("polling.internal", {
+      type: "channel",
+      common: { name: (0, import_runtime_translations.getRuntimeName)("polling") },
+      native: {}
+    });
+    const numericStates = [
+      { id: "cacheInterval", name: "cacheInterval", min: 60, max: import_config.MAX_POLL_INTERVAL_SECONDS, unit: "s" },
+      { id: "activeInterval", name: "activeInterval", min: 60, max: import_config.MAX_POLL_INTERVAL_SECONDS, unit: "s" },
+      { id: "parkedInterval", name: "parkedInterval", min: 0, max: 35791, unit: "min" },
+      {
+        id: "afterShutdownInterval",
+        name: "afterShutdownInterval",
+        min: 60,
+        max: import_config.MAX_POLL_INTERVAL_SECONDS,
+        unit: "s"
+      },
+      { id: "afterShutdownGrace", name: "afterShutdownGrace", min: 0, max: 3600, unit: "s" },
+      { id: "maxLiveAttempts", name: "maxLiveAttempts", min: 1, max: 5, unit: "" },
+      { id: "eventInterval", name: "eventInterval", min: 60, max: import_config.MAX_POLL_INTERVAL_SECONDS, unit: "s" }
+    ];
+    for (const state of numericStates) {
+      await this.createPollingState(state.id, (0, import_runtime_translations.getRuntimeName)(state.name), {
+        type: "number",
+        role: state.id === "cacheInterval" || state.id === "activeInterval" || state.id === "parkedInterval" ? "level" : "level",
+        read: true,
+        write: true,
+        min: state.min,
+        max: state.max,
+        ...state.unit ? { unit: state.unit } : {}
+      });
+    }
+    for (const id of ["eventsEnabled", "refreshAfterCommand"]) {
+      await this.createPollingState(id, (0, import_runtime_translations.getRuntimeName)(id), {
+        type: "boolean",
+        role: "switch",
+        read: true,
+        write: true
+      });
+    }
+    await this.createPollingState("resetOverrides", (0, import_runtime_translations.getRuntimeName)("resetOverrides"), {
+      type: "boolean",
+      role: "button",
+      read: false,
+      write: true
+    });
+    await this.createPollingState("mode", (0, import_runtime_translations.getRuntimeName)("mode"), {
+      type: "string",
+      role: "text",
+      read: true,
+      write: true,
+      states: (0, import_runtime_translations.getPollingModeStates)(this.runtimeLanguage)
+    });
+    for (const id of ["eventsStatus", "lastError"]) {
+      await this.createPollingState(id, (0, import_runtime_translations.getRuntimeName)(id), {
+        type: "string",
+        role: "text",
+        read: true,
+        write: false
+      });
+    }
+    await this.createPollingState("lastEventPoll", (0, import_runtime_translations.getRuntimeName)("lastEventPoll"), {
+      type: "string",
+      role: "text",
+      read: true,
+      write: false
+    });
+    await this.removeStateUnit("polling.lastEventPoll");
+    await this.setObjectNotExistsAsync(POLLING_RUNTIME_OVERRIDES_STATE, {
+      type: "state",
+      common: { name: "Runtime polling overrides", type: "string", role: "json", read: true, write: false },
+      native: {}
+    });
+    this.subscribeStates("polling.*");
+    const overrideState = await this.getStateAsync(POLLING_RUNTIME_OVERRIDES_STATE);
+    if (typeof (overrideState == null ? void 0 : overrideState.val) === "string") {
+      try {
+        const stored = JSON.parse(overrideState.val);
+        const nativeSnapshot = this.nativePollingSnapshot();
+        const supportedVersion = stored.version === 1 || stored.version === POLLING_RUNTIME_OVERRIDE_VERSION;
+        const comparisonSnapshot = stored.version === 1 ? { ...nativeSnapshot, pollingMode: this.nativePollingConfig.pollingMode } : nativeSnapshot;
+        if (supportedVersion && stored.nativeSnapshot && stored.overrides && typeof stored.overrides === "object") {
+          for (const field of POWER_SAVING_NATIVE_FIELDS) {
+            const value = stored.overrides[field];
+            if (value !== void 0 && stored.nativeSnapshot[field] === comparisonSnapshot[field] && this.isValidPollingOverride(field, value)) {
+              this.pollingOverrides[field] = value;
+            }
+          }
+        }
+      } catch {
+        this.log.warn("Ignoring invalid persisted polling overrides");
+      }
+    }
+    this.effectivePollingConfig = (0, import_config.normalizeConfig)({ ...nativeConfig, ...this.pollingOverrides });
+    const validationErrors = (0, import_config.validateConfig)(this.effectivePollingConfig);
+    if (validationErrors.length) {
+      this.pollingOverrides = {};
+      this.effectivePollingConfig = nativeConfig;
+      this.log.warn(`Ignoring invalid persisted polling overrides: ${validationErrors.join("; ")}`);
+    }
+    const lastEventPoll = await this.getStateAsync("polling.lastEventPoll");
+    await this.setStateAsync("polling.lastEventPoll", {
+      val: formatUtcDateTime(lastEventPoll == null ? void 0 : lastEventPoll.val),
+      ack: true
+    });
+    await this.persistPollingOverrides();
+    await this.updatePollingGlobalStates();
+  }
+  async createPollingState(id, name, common) {
+    const stateId = `polling.${id}`;
+    await this.setObjectNotExistsAsync(stateId, { type: "state", common: { name, ...common }, native: {} });
+    await this.extendObjectAsync(stateId, { common: { name, ...common } });
+  }
+  async removeStateUnit(stateId) {
+    const object = await this.getObjectAsync(stateId);
+    if (!object || object.common.unit === void 0) {
+      return;
+    }
+    const common = { ...object.common };
+    delete common.unit;
+    await this.setObjectAsync(stateId, { ...object, common });
+  }
+  nativePollingSnapshot() {
+    const config = this.nativePollingConfig;
+    return {
+      ...Object.fromEntries(
+        POWER_SAVING_NATIVE_FIELDS.filter((field) => field !== "pollingMode").map((field) => [
+          field,
+          config[field]
+        ])
+      ),
+      pollingMode: this.nativePollingMode
+    };
+  }
+  selectedPollingMode() {
+    var _a;
+    return (_a = this.pollingOverrides.pollingMode) != null ? _a : this.nativePollingMode;
+  }
+  currentPollingSettingsOverrides() {
+    const config = this.effectivePollingConfig;
+    return {
+      powerSavingCacheIntervalSeconds: config.powerSavingCacheIntervalSeconds,
+      powerSavingActiveIntervalSeconds: config.powerSavingActiveIntervalSeconds,
+      powerSavingAfterShutdownIntervalSeconds: config.powerSavingAfterShutdownIntervalSeconds,
+      powerSavingAfterShutdownGraceSeconds: config.powerSavingAfterShutdownGraceSeconds,
+      powerSavingParkedIntervalMinutes: config.powerSavingParkedIntervalMinutes,
+      powerSavingMaxLiveAttempts: config.powerSavingMaxLiveAttempts,
+      powerSavingEventsEnabled: config.powerSavingEventsEnabled,
+      powerSavingEventIntervalSeconds: config.powerSavingEventIntervalSeconds,
+      powerSavingRefreshAfterCommand: config.powerSavingRefreshAfterCommand
+    };
+  }
+  isValidPollingOverride(field, value) {
+    if (field === "pollingMode") {
+      return isPollingMode(value);
+    }
+    if (field === "powerSavingEventsEnabled" || field === "powerSavingRefreshAfterCommand") {
+      return typeof value === "boolean";
+    }
+    if (typeof value !== "number" || !Number.isInteger(value)) {
+      return false;
+    }
+    if (field === "powerSavingAfterShutdownGraceSeconds") {
+      return value >= 0 && value <= 3600;
+    }
+    if (field === "powerSavingParkedIntervalMinutes") {
+      return value === 0 || value >= 60 && value <= 35791;
+    }
+    if (field === "powerSavingMaxLiveAttempts") {
+      return value >= 1 && value <= 5;
+    }
+    return value >= 60 && value <= import_config.MAX_POLL_INTERVAL_SECONDS;
+  }
+  async persistPollingOverrides() {
+    if (!this.nativePollingConfig) {
+      return;
+    }
+    const stored = {
+      version: POLLING_RUNTIME_OVERRIDE_VERSION,
+      nativeSnapshot: this.nativePollingSnapshot(),
+      overrides: this.pollingOverrides
+    };
+    await this.setStateAsync(POLLING_RUNTIME_OVERRIDES_STATE, { val: JSON.stringify(stored), ack: true });
+  }
+  async updatePollingGlobalStates() {
+    const config = this.effectivePollingConfig;
+    if (!config) {
+      return;
+    }
+    const selectedMode = this.selectedPollingMode();
+    const values = {
+      cacheInterval: config.powerSavingCacheIntervalSeconds,
+      activeInterval: config.powerSavingActiveIntervalSeconds,
+      parkedInterval: config.powerSavingParkedIntervalMinutes,
+      afterShutdownInterval: config.powerSavingAfterShutdownIntervalSeconds,
+      afterShutdownGrace: config.powerSavingAfterShutdownGraceSeconds,
+      maxLiveAttempts: config.powerSavingMaxLiveAttempts,
+      eventsEnabled: config.powerSavingEventsEnabled,
+      eventInterval: config.powerSavingEventIntervalSeconds,
+      refreshAfterCommand: config.powerSavingRefreshAfterCommand,
+      mode: selectedMode,
+      eventsStatus: config.pollingMode !== "powerSaving" || !config.powerSavingEventsEnabled ? "disabled" : "unsupported",
+      lastError: ""
+    };
+    for (const [id, value] of Object.entries(values)) {
+      await this.setStateAsync(`polling.${id}`, { val: value, ack: true });
+    }
+  }
+  pollingSettings() {
+    const config = this.effectivePollingConfig;
+    return {
+      cacheIntervalSeconds: config.powerSavingCacheIntervalSeconds,
+      activeIntervalSeconds: config.powerSavingActiveIntervalSeconds,
+      afterShutdownIntervalSeconds: config.powerSavingAfterShutdownIntervalSeconds,
+      afterShutdownGraceSeconds: config.powerSavingAfterShutdownGraceSeconds,
+      parkedIntervalMinutes: config.powerSavingParkedIntervalMinutes
+    };
+  }
+  isPowerSavingMode() {
+    var _a;
+    return ((_a = this.effectivePollingConfig) == null ? void 0 : _a.pollingMode) === "powerSaving";
+  }
+  async applyPollingRuntimeState(id, value) {
+    var _a, _b;
+    if (id === "resetOverrides") {
+      if (value !== true) {
+        await this.setStateAsync("polling.resetOverrides", { val: false, ack: true });
+        return true;
+      }
+      const previousConfig2 = this.effectivePollingConfig;
+      this.pollingOverrides = {};
+      this.effectivePollingConfig = this.nativePollingConfig;
+      await this.persistPollingOverrides();
+      await this.setStateAsync("polling.resetOverrides", { val: false, ack: true });
+      await this.updatePollingGlobalStates();
+      this.pollingGeneration += 1;
+      if ((previousConfig2 == null ? void 0 : previousConfig2.pollingMode) !== ((_a = this.effectivePollingConfig) == null ? void 0 : _a.pollingMode)) {
+        this.pollingModeGeneration += 1;
+        if (!this.isPowerSavingMode()) {
+          this.pendingCommandRefreshVins.clear();
+        }
+      }
+      this.pollTimer.clear();
+      if ((previousConfig2 == null ? void 0 : previousConfig2.pollingMode) !== ((_b = this.effectivePollingConfig) == null ? void 0 : _b.pollingMode)) {
+        if (this.isPowerSavingMode()) {
+          await this.initializePowerSavingVehicles();
+        }
+      } else if (this.isPowerSavingMode()) {
+        const now = Date.now();
+        for (const vehicle of this.vehicles) {
+          this.pollingCoordinator.reschedule(vehicle.vin, now, this.pollingSettings());
+          await this.updateVehiclePollingDiagnostics(vehicle.vin, now);
+        }
+      }
+      this.scheduleNextPoll();
+      return true;
+    }
+    let nextOverrides;
+    if (id === "mode") {
+      const mode = value;
+      if (!isPollingMode(mode)) {
+        return false;
+      }
+      nextOverrides = mode !== "standard" && mode !== "powerSaving" ? { pollingMode: mode } : { ...this.currentPollingSettingsOverrides(), pollingMode: mode };
+    } else if (id in pollingRuntimeStateToField) {
+      const field = pollingRuntimeStateToField[id];
+      if (!this.isValidPollingOverride(field, value)) {
+        return false;
+      }
+      const currentMode = this.selectedPollingMode();
+      nextOverrides = currentMode !== "standard" && currentMode !== "powerSaving" ? { ...this.currentPollingSettingsOverrides(), pollingMode: "powerSaving" } : { ...this.pollingOverrides };
+      nextOverrides[field] = value;
+    } else {
+      return false;
+    }
+    const candidate = (0, import_config.normalizeConfig)({ ...this.nativePollingConfig, ...nextOverrides });
+    const errors = (0, import_config.validateConfig)(candidate);
+    if (errors.length) {
+      await this.setStateAsync("polling.lastError", errors.join("; "), true);
+      return false;
+    }
+    const previousConfig = this.effectivePollingConfig;
+    this.pollingOverrides = nextOverrides;
+    this.effectivePollingConfig = candidate;
+    await this.persistPollingOverrides();
+    await this.updatePollingGlobalStates();
+    this.pollingGeneration += 1;
+    if ((previousConfig == null ? void 0 : previousConfig.pollingMode) !== candidate.pollingMode) {
+      this.pollingModeGeneration += 1;
+      if (candidate.pollingMode !== "powerSaving") {
+        this.pendingCommandRefreshVins.clear();
+      }
+    }
+    this.pollTimer.clear();
+    if ((previousConfig == null ? void 0 : previousConfig.pollingMode) !== candidate.pollingMode && candidate.pollingMode === "powerSaving") {
+      await this.initializePowerSavingVehicles();
+    } else if (candidate.pollingMode === "powerSaving") {
+      const now = Date.now();
+      for (const vehicle of this.vehicles) {
+        this.pollingCoordinator.reschedule(vehicle.vin, now, this.pollingSettings());
+        await this.updateVehiclePollingDiagnostics(vehicle.vin, now);
+      }
+    }
+    this.scheduleNextPoll();
+    return true;
+  }
+  async handlePollingStateChange(id, state) {
+    const prefix = `${this.namespace}.polling.`;
+    if (!id.startsWith(prefix)) {
+      return false;
+    }
+    const relativeId = id.slice(prefix.length);
+    if (relativeId === "resetOverrides" || relativeId === "mode" || relativeId in pollingRuntimeStateToField) {
+      const accepted = await this.applyPollingRuntimeState(relativeId, state.val);
+      if (!accepted) {
+        await this.updatePollingGlobalStates();
+        await this.setStateAsync("polling.lastError", `Invalid runtime polling value for ${relativeId}`, true);
+        this.log.warn(`Ignored invalid runtime polling value for ${relativeId}`);
+      }
+      return true;
+    }
+    return false;
   }
   async clearDeprecatedCredentials() {
     const cleared = await (0, import_credentials.clearDeprecatedNativeCredentials)(
@@ -386,21 +792,46 @@ class MgSaic extends utils.Adapter {
     this.accessTokenExpiresAt = Date.now() + login.expiresIn * 1e3;
     await this.setState("info.connection", true, true);
   }
-  triggerRefresh() {
+  triggerRefresh(manual = false) {
+    if (manual) {
+      this.manualRefreshPending = true;
+    }
     this.pollTimer.clear();
     void this.refreshVehicleStatuses().catch((error) => {
       const details = error instanceof Error ? error.message : "Unknown refresh error";
       this.log.error(`Vehicle status refresh failed: ${details}`);
     });
   }
+  triggerPostCommandRefresh(vin) {
+    var _a;
+    if (this.stopping || !this.isPowerSavingMode() || !((_a = this.effectivePollingConfig) == null ? void 0 : _a.powerSavingRefreshAfterCommand)) {
+      return;
+    }
+    this.pendingCommandRefreshVins.add(vin);
+    this.triggerRefresh();
+  }
   scheduleNextPoll() {
-    if (this.stopping || this.pollIntervalMilliseconds === void 0) {
+    if (this.stopping) {
+      return;
+    }
+    if (this.isPowerSavingMode()) {
+      const nextDueAt = this.pollingCoordinator.nextDueAt();
+      if (nextDueAt !== void 0) {
+        this.pollTimer.schedule(() => this.triggerRefresh(), Math.max(0, nextDueAt - Date.now()));
+      }
+      return;
+    }
+    if (this.pollIntervalMilliseconds === void 0) {
       return;
     }
     this.pollTimer.schedule(() => this.triggerRefresh(), this.pollIntervalMilliseconds);
   }
   async refreshVehicleStatuses() {
     var _a;
+    if (this.isPowerSavingMode()) {
+      await this.refreshPowerSavingVehicleStatuses();
+      return;
+    }
     if (this.stopping || !this.client || !this.loginOptions || !this.accessToken) {
       return;
     }
@@ -408,12 +839,15 @@ class MgSaic extends utils.Adapter {
       return;
     }
     const statusErrors = [];
+    const modeGeneration = this.pollingModeGeneration;
     let followUpUsed = false;
     try {
       do {
         this.refreshPollQueue.clearQueuedRefresh();
+        const manualRefresh = this.manualRefreshPending;
+        this.manualRefreshPending = false;
         for (const vehicle of this.vehicles) {
-          if (this.stopping) {
+          if (this.stopping || this.isPowerSavingMode() || modeGeneration !== this.pollingModeGeneration) {
             break;
           }
           if (Date.now() >= this.accessTokenExpiresAt - 6e4) {
@@ -429,13 +863,20 @@ class MgSaic extends utils.Adapter {
               break;
             }
           }
+          if (this.stopping || this.isPowerSavingMode() || modeGeneration !== this.pollingModeGeneration) {
+            break;
+          }
           try {
+            await this.restorePollingCounters(vehicle.vin, Date.now());
+            this.pollingCoordinator.markChargingAttempt(vehicle.vin);
+            await this.updateVehiclePollingDiagnostics(vehicle.vin);
             const charging = await this.client.getVehicleChargingStatus(
               this.loginOptions,
               this.accessToken,
               vehicle.vin,
               this.abortController.signal
             );
+            this.pollingCoordinator.recordChargingSuccess(vehicle.vin, Date.now());
             await this.createVehicleChargingObjects(vehicle.vin, charging, vehicle.series);
           } catch (error) {
             if (this.stopping) {
@@ -446,16 +887,33 @@ class MgSaic extends utils.Adapter {
             this.log.warn(`Could not retrieve charging data for vehicle ${vehicle.vin}: ${details}`);
           }
           let status;
+          if (this.stopping || this.isPowerSavingMode() || modeGeneration !== this.pollingModeGeneration) {
+            break;
+          }
+          const requestOptions = {
+            canStartAttempt: () => !this.stopping && !this.isPowerSavingMode() && modeGeneration === this.pollingModeGeneration,
+            onAttempt: async () => {
+              const attemptTime = Date.now();
+              await this.restorePollingCounters(vehicle.vin, attemptTime);
+              this.pollingCoordinator.markLiveAttempt(
+                vehicle.vin,
+                attemptTime,
+                manualRefresh ? "manual" : "standard"
+              );
+              await this.updateVehiclePollingDiagnostics(vehicle.vin, attemptTime);
+            }
+          };
           try {
             this.log.debug(`Refreshing live status for ${vehicle.vin}`);
             status = await this.client.getVehicleStatus(
               this.loginOptions,
               this.accessToken,
               vehicle.vin,
-              this.abortController.signal
+              this.abortController.signal,
+              requestOptions
             );
           } catch (error) {
-            if (this.stopping) {
+            if (this.stopping || this.isPowerSavingMode() || modeGeneration !== this.pollingModeGeneration) {
               break;
             }
             if (error instanceof import_saic_client.SaicHttpError && (error.status === 401 || error.status === 403)) {
@@ -465,7 +923,8 @@ class MgSaic extends utils.Adapter {
                   this.loginOptions,
                   this.accessToken,
                   vehicle.vin,
-                  this.abortController.signal
+                  this.abortController.signal,
+                  requestOptions
                 );
               } catch (reauthError) {
                 if (this.stopping) {
@@ -486,12 +945,17 @@ class MgSaic extends utils.Adapter {
               let cachedStatus;
               try {
                 this.log.debug(`Refreshing cached status as fallback for ${vehicle.vin}`);
+                await this.restorePollingCounters(vehicle.vin, Date.now());
+                this.pollingCoordinator.markCacheAttempt(vehicle.vin);
+                await this.updateVehiclePollingDiagnostics(vehicle.vin);
                 cachedStatus = await this.client.getCachedVehicleStatus(
                   this.loginOptions,
                   this.accessToken,
                   vehicle.vin,
                   this.abortController.signal
                 );
+                this.pollingCoordinator.recordCacheFetchSuccess(vehicle.vin, Date.now());
+                await this.updateVehiclePollingDiagnostics(vehicle.vin);
               } catch (cacheError) {
                 if (this.stopping) {
                   break;
@@ -532,12 +996,17 @@ class MgSaic extends utils.Adapter {
           }
           if (status.basicVehicleStatus.mileage === void 0) {
             try {
+              await this.restorePollingCounters(vehicle.vin, Date.now());
+              this.pollingCoordinator.markCacheAttempt(vehicle.vin);
+              await this.updateVehiclePollingDiagnostics(vehicle.vin);
               const cachedStatus = await this.client.getCachedVehicleStatus(
                 this.loginOptions,
                 this.accessToken,
                 vehicle.vin,
                 this.abortController.signal
               );
+              this.pollingCoordinator.recordCacheFetchSuccess(vehicle.vin, Date.now());
+              await this.updateVehiclePollingDiagnostics(vehicle.vin);
               const cachedMileage = cachedStatus.basicVehicleStatus.mileage;
               const mileage = (0, import_status_metadata.resolveOdometerValue)(void 0, cachedMileage);
               if (mileage !== void 0) {
@@ -574,6 +1043,13 @@ class MgSaic extends utils.Adapter {
                 this.lastCanonicalStatusTimes.set(vehicle.vin, status.statusTime);
               }
             }
+            this.pollingCoordinator.recordLiveStatus(
+              vehicle.vin,
+              status,
+              Date.now(),
+              this.pollingSettings()
+            );
+            await this.updateVehiclePollingDiagnostics(vehicle.vin);
             this.log.debug(`Created/updated live status objects for ${vehicle.vin}`);
           } catch (error) {
             const details = error instanceof Error ? error.message : "Unknown state write error";
@@ -589,6 +1065,243 @@ class MgSaic extends utils.Adapter {
       } while (this.refreshPollQueue.hasQueuedRefresh && !this.stopping);
       if (!this.stopping) {
         await this.setState("info.lastError", statusErrors.join("; "), true);
+        await this.recordPollingError(statusErrors.join("; "));
+      }
+    } finally {
+      this.refreshPollQueue.finish(
+        this.stopping,
+        () => this.triggerRefresh(),
+        () => this.scheduleNextPoll()
+      );
+    }
+  }
+  async refreshPowerSavingVehicleStatuses() {
+    if (this.stopping || !this.client || !this.loginOptions || !this.accessToken || !this.effectivePollingConfig) {
+      return;
+    }
+    if (!this.refreshPollQueue.request()) {
+      return;
+    }
+    const statusErrors = [];
+    let followUpUsed = false;
+    try {
+      do {
+        this.refreshPollQueue.clearQueuedRefresh();
+        const manualRefresh = this.manualRefreshPending;
+        this.manualRefreshPending = false;
+        const generation = this.pollingGeneration;
+        for (const vehicle of this.vehicles) {
+          if (this.stopping || !manualRefresh && (!this.isPowerSavingMode() || generation !== this.pollingGeneration)) {
+            break;
+          }
+          const commandRefresh = this.pendingCommandRefreshVins.delete(vehicle.vin);
+          let progress = this.pollingCoordinator.get(vehicle.vin);
+          if (!progress) {
+            this.pollingCoordinator.initialize(vehicle.vin, Date.now(), this.pollingSettings());
+            await this.restorePollingCounters(vehicle.vin, Date.now());
+            progress = this.pollingCoordinator.get(vehicle.vin);
+          }
+          let now = Date.now();
+          this.pollingCoordinator.expireEvidence(vehicle.vin, now, this.pollingSettings());
+          await this.restorePollingCounters(vehicle.vin, now);
+          if (manualRefresh || now >= progress.nextCacheAt) {
+            try {
+              if (now >= this.accessTokenExpiresAt - 6e4) {
+                await this.authenticate();
+                if (this.stopping || !manualRefresh && generation !== this.pollingGeneration) {
+                  break;
+                }
+                if (!this.accessToken) {
+                  throw new Error("SAIC authentication did not return an access token");
+                }
+              }
+              this.pollingCoordinator.markCacheAttempt(vehicle.vin);
+              await this.updateVehiclePollingDiagnostics(vehicle.vin, now);
+              let cachedStatus;
+              try {
+                cachedStatus = await this.client.getCachedVehicleStatus(
+                  this.loginOptions,
+                  this.accessToken,
+                  vehicle.vin,
+                  this.abortController.signal
+                );
+              } catch (error) {
+                if (!(error instanceof import_saic_client.SaicHttpError && (error.status === 401 || error.status === 403))) {
+                  throw error;
+                }
+                await this.authenticate();
+                if (this.stopping || !manualRefresh && (generation !== this.pollingGeneration || !this.isPowerSavingMode())) {
+                  break;
+                }
+                if (!this.accessToken) {
+                  throw new Error("SAIC authentication did not return an access token");
+                }
+                this.pollingCoordinator.markCacheAttempt(vehicle.vin);
+                await this.updateVehiclePollingDiagnostics(vehicle.vin, now);
+                cachedStatus = await this.client.getCachedVehicleStatus(
+                  this.loginOptions,
+                  this.accessToken,
+                  vehicle.vin,
+                  this.abortController.signal
+                );
+              }
+              now = Date.now();
+              this.pollingCoordinator.recordCacheFetchSuccess(vehicle.vin, now);
+              if (this.canAcceptPowerSavingStatus(vehicle.vin, cachedStatus, now)) {
+                this.pollingCoordinator.recordCacheStatus(
+                  vehicle.vin,
+                  cachedStatus,
+                  now,
+                  this.pollingSettings()
+                );
+                await this.createCanonicalVehicleStatusObjects(vehicle.vin, cachedStatus, "cached");
+                if (cachedStatus.statusTime !== void 0) {
+                  this.lastStatusTimes.set(vehicle.vin, cachedStatus.statusTime);
+                }
+              } else {
+                this.log.debug(`Ignored older cached status for ${vehicle.vin}`);
+              }
+            } catch (error) {
+              if (this.stopping) {
+                break;
+              }
+              const details = error instanceof Error ? error.message : "Unknown cache error";
+              statusErrors.push(`Cached vehicle status request failed for ${vehicle.vin}: ${details}`);
+              this.log.debug(`Could not retrieve cached status for ${vehicle.vin}: ${details}`);
+              await this.recordPollingError(`Cache request failed for ${vehicle.vin}: ${details}`);
+            } finally {
+              this.pollingCoordinator.finishCacheCycle(vehicle.vin, Date.now(), this.pollingSettings());
+              await this.updateVehiclePollingDiagnostics(vehicle.vin);
+            }
+          }
+          if (this.stopping || !manualRefresh && (generation !== this.pollingGeneration || !this.isPowerSavingMode())) {
+            break;
+          }
+          const decision = manualRefresh ? { allowed: true, reason: "manual", intervalSeconds: 0 } : commandRefresh ? { allowed: true, reason: "command", intervalSeconds: 0 } : this.pollingCoordinator.decideLive(vehicle.vin, Date.now(), this.pollingSettings());
+          const reason = manualRefresh ? "manual" : commandRefresh ? "command" : decision.reason;
+          const canStartPowerSavingRequest = () => !this.stopping && (manualRefresh || generation === this.pollingGeneration && this.isPowerSavingMode()) && (manualRefresh || commandRefresh || this.pollingCoordinator.decideLive(vehicle.vin, Date.now(), this.pollingSettings()).allowed);
+          let liveSucceeded = false;
+          try {
+            const result = await (0, import_power_saving_polling.executePowerSavingRequestCycle)(
+              {
+                manualRefresh,
+                commandRefresh,
+                liveAllowed: decision.allowed,
+                liveReason: reason
+              },
+              {
+                beforeRequests: async () => {
+                  if (Date.now() >= this.accessTokenExpiresAt - 6e4) {
+                    await this.authenticate();
+                  }
+                  if (!canStartPowerSavingRequest()) {
+                    throw new import_saic_client.SaicVehicleStatusPolicyError();
+                  }
+                },
+                requestCharging: async () => {
+                  await this.restorePollingCounters(vehicle.vin, Date.now());
+                  if (!canStartPowerSavingRequest()) {
+                    throw new import_saic_client.SaicVehicleStatusPolicyError();
+                  }
+                  this.pollingCoordinator.markChargingAttempt(vehicle.vin);
+                  const chargingRequest = this.client.getVehicleChargingStatus(
+                    this.loginOptions,
+                    this.accessToken,
+                    vehicle.vin,
+                    this.abortController.signal
+                  );
+                  void this.updateVehiclePollingDiagnostics(vehicle.vin).catch(
+                    (error) => this.log.debug(
+                      `Could not update polling diagnostics for ${vehicle.vin}: ${String(error)}`
+                    )
+                  );
+                  const charging = await chargingRequest;
+                  if (this.stopping || !manualRefresh && generation !== this.pollingGeneration) {
+                    throw new import_saic_client.SaicVehicleStatusPolicyError();
+                  }
+                  this.pollingCoordinator.recordChargingSuccess(vehicle.vin, Date.now());
+                  await this.createVehicleChargingObjects(vehicle.vin, charging, vehicle.series);
+                },
+                onChargingError: (error) => {
+                  if (this.stopping || !manualRefresh && generation !== this.pollingGeneration) {
+                    return;
+                  }
+                  const details = error instanceof Error ? error.message : "Unknown charging data error";
+                  statusErrors.push(`Charging data request failed for ${vehicle.vin}: ${details}`);
+                  this.log.debug(`Could not retrieve charging data for ${vehicle.vin}: ${details}`);
+                },
+                requestLive: () => (0, import_power_saving_polling.requestPowerSavingLiveStatus)({
+                  client: this.client,
+                  loginOptions: this.loginOptions,
+                  accessToken: () => this.accessToken,
+                  vin: vehicle.vin,
+                  signal: this.abortController.signal,
+                  maxAttempts: this.effectivePollingConfig.powerSavingMaxLiveAttempts,
+                  canStartAttempt: canStartPowerSavingRequest,
+                  authenticate: () => this.authenticate(),
+                  onAttempt: async () => {
+                    await this.restorePollingCounters(vehicle.vin, Date.now());
+                  },
+                  onAttemptStarted: () => {
+                    const attemptTime = Date.now();
+                    this.pollingCoordinator.markLiveAttempt(vehicle.vin, attemptTime, reason);
+                    void this.updateVehiclePollingDiagnostics(vehicle.vin, attemptTime).catch(
+                      (error) => this.log.debug(
+                        `Could not update polling diagnostics for ${vehicle.vin}: ${String(error)}`
+                      )
+                    );
+                  }
+                })
+              }
+            );
+            if (!result.liveStarted) {
+              await this.updateVehiclePollingDiagnostics(vehicle.vin);
+              continue;
+            }
+            const status = result.status;
+            if (this.stopping || !manualRefresh && generation !== this.pollingGeneration) {
+              break;
+            }
+            if (!this.canAcceptPowerSavingStatus(vehicle.vin, status)) {
+              throw new Error("Ignored older live vehicle status");
+            }
+            this.pollingCoordinator.recordLiveStatus(
+              vehicle.vin,
+              status,
+              Date.now(),
+              this.pollingSettings()
+            );
+            await this.createCanonicalVehicleStatusObjects(vehicle.vin, status, "live");
+            if (status.statusTime !== void 0) {
+              this.lastStatusTimes.set(vehicle.vin, status.statusTime);
+            }
+            liveSucceeded = true;
+          } catch (error) {
+            if (this.stopping || !manualRefresh && generation !== this.pollingGeneration) {
+              break;
+            }
+            if (!(error instanceof import_saic_client.SaicVehicleStatusPolicyError)) {
+              const details = error instanceof Error ? error.message : "Unknown live status error";
+              statusErrors.push(`Vehicle status request failed for ${vehicle.vin}: ${details}`);
+              this.pollingCoordinator.recordLiveFailure(vehicle.vin, Date.now(), this.pollingSettings());
+              this.log.debug(`Could not retrieve live status for ${vehicle.vin}: ${details}`);
+              await this.recordPollingError(`Live request failed for ${vehicle.vin}: ${details}`);
+            }
+          }
+          if (liveSucceeded) {
+            this.pollingCoordinator.finishLiveCycle(vehicle.vin, Date.now(), this.pollingSettings());
+          }
+          await this.updateVehiclePollingDiagnostics(vehicle.vin);
+        }
+        if (this.refreshPollQueue.hasQueuedRefresh && followUpUsed) {
+          this.refreshPollQueue.clearQueuedRefresh();
+        } else if (this.refreshPollQueue.hasQueuedRefresh) {
+          followUpUsed = true;
+        }
+      } while (this.refreshPollQueue.hasQueuedRefresh && !this.stopping);
+      if (!this.stopping) {
+        await this.setState("info.lastError", statusErrors.join("; "), true);
+        await this.recordPollingError(statusErrors.join("; "));
       }
     } finally {
       this.refreshPollQueue.finish(
@@ -620,7 +1333,16 @@ class MgSaic extends utils.Adapter {
         const details = error instanceof Error ? error.message : "Unknown state error";
         this.log.error(`Could not acknowledge refresh command: ${details}`);
       });
-      this.triggerRefresh();
+      this.triggerRefresh(true);
+      return;
+    }
+    if (eventId.startsWith(`${this.namespace}.polling.`)) {
+      if (state && !state.ack) {
+        void this.handlePollingStateChange(eventId, state).catch((error) => {
+          const details = error instanceof Error ? error.message : "Unknown polling state error";
+          this.log.error(`Could not process runtime polling setting: ${details}`);
+        });
+      }
       return;
     }
     if (!state || state.ack) {
@@ -874,6 +1596,7 @@ class MgSaic extends utils.Adapter {
       );
       apiAccepted = true;
       await this.setLastCommandFeedback(vin, levelCommandId, "apiConfirmed", attempt);
+      this.triggerPostCommandRefresh(vin);
       await this.setStateAsync(stateId, { val: value, ack: true });
       this.log.info(`SAIC ${seat} seat heating level ${value} completed for ${vin}`);
     } catch (error) {
@@ -921,6 +1644,7 @@ class MgSaic extends utils.Adapter {
         this.abortController.signal
       );
       await this.setLastCommandFeedback(vin, action, "apiConfirmed", attempt);
+      this.triggerPostCommandRefresh(vin);
       const clearedEdits = [];
       for (const [settingId, version] of editVersions) {
         if (this.pendingSettingEdits.get(settingId) === version) {
@@ -1027,6 +1751,7 @@ class MgSaic extends utils.Adapter {
         this.abortController.signal
       );
       await this.setLastCommandFeedback(vin, command, "apiConfirmed", attempt);
+      this.triggerPostCommandRefresh(vin);
       this.log.info(`SAIC ${command} command completed for ${vin}`);
     } catch (error) {
       if (!this.stopping) {
@@ -1307,6 +2032,9 @@ class MgSaic extends utils.Adapter {
       await this.extendObjectAsync(groupId, { common: { name: groupName } });
       await this.delObjectAsync(`${rootId}.${source}`, { recursive: true });
     }
+  }
+  canAcceptPowerSavingStatus(vin, status, now = Date.now()) {
+    return (0, import_vehicle_polling_policy.isPowerSavingStatusNotOlder)(status.statusTime, this.lastCanonicalStatusTimes.get(vin), now);
   }
   async createCanonicalVehicleStatusObjects(vin, status, source) {
     if (this.stopping || !(0, import_saic_client.isVehicleStatusNotOlder)(status.statusTime, this.lastCanonicalStatusTimes.get(vin))) {
@@ -1639,6 +2367,168 @@ class MgSaic extends utils.Adapter {
       }
       await this.setStateAsync(`${deviceId}.${key}`, { val: value, ack: true });
     }
+    await this.createVehiclePollingObjects(vehicle.vin);
+  }
+  async createVehiclePollingObjects(vin) {
+    const rootId = `vehicles.${this.getVehicleObjectId(vin)}.polling`;
+    await this.setObjectNotExistsAsync(rootId, {
+      type: "channel",
+      common: { name: (0, import_runtime_translations.getRuntimeName)("polling") },
+      native: {}
+    });
+    const definitions = [
+      {
+        id: "vehicleState",
+        name: "vehicleState",
+        type: "string",
+        role: "text",
+        states: {
+          unknown: "Unknown",
+          active: "Active",
+          driving: "Driving",
+          charging: "Charging",
+          afterShutdown: "After shutdown",
+          parked: "Parked",
+          unreachable: "Unreachable"
+        }
+      },
+      {
+        id: "stateSource",
+        name: "stateSource",
+        type: "string",
+        role: "text",
+        states: { live: "Live", cache: "Cache", event: "Event", unknown: "Unknown" }
+      },
+      { id: "stateSince", name: "stateSince", type: "number", role: "value.time" },
+      { id: "lastActivity", name: "lastActivity", type: "number", role: "value.time" },
+      { id: "effectiveMode", name: "effectiveMode", type: "string", role: "text" },
+      {
+        id: "effectiveLiveInterval",
+        name: "effectiveLiveInterval",
+        type: "number",
+        role: "value.interval",
+        unit: "s"
+      },
+      { id: "lastLiveAttempt", name: "lastLiveAttempt", type: "number", role: "value.time", unit: "ms" },
+      { id: "lastLiveUpdate", name: "lastLiveUpdate", type: "number", role: "value.time", unit: "ms" },
+      { id: "lastCacheUpdate", name: "lastCacheUpdate", type: "number", role: "value.time" },
+      { id: "lastChargingUpdate", name: "lastChargingUpdate", type: "number", role: "value.time", unit: "ms" },
+      { id: "nextLiveUpdate", name: "nextLiveUpdate", type: "number", role: "value.time" },
+      { id: "nextCacheUpdate", name: "nextCacheUpdate", type: "number", role: "value.time" },
+      { id: "dataAge", name: "dataAge", type: "number", role: "value.interval", unit: "s" },
+      { id: "lastLiveReason", name: "lastLiveReason", type: "string", role: "text" },
+      { id: "liveRequestsToday", name: "liveRequestsToday", type: "number", role: "value" },
+      { id: "chargingRequestsToday", name: "chargingRequestsToday", type: "number", role: "value" },
+      { id: "cacheRequestsToday", name: "cacheRequestsToday", type: "number", role: "value" },
+      { id: "consecutiveFailures", name: "consecutiveFailures", type: "number", role: "value" },
+      { id: "backoffUntil", name: "backoffUntil", type: "number", role: "value.time" },
+      { id: "lastSkipReason", name: "lastSkipReason", type: "string", role: "text" },
+      { id: "counterDate", name: "counterDate", type: "string", role: "text" }
+    ];
+    for (const definition of definitions) {
+      const common = {
+        name: (0, import_runtime_translations.getRuntimeName)(definition.name),
+        type: definition.type,
+        role: definition.role,
+        read: true,
+        write: false,
+        ...definition.unit ? { unit: definition.unit } : {},
+        ...definition.states ? { states: definition.states } : {}
+      };
+      const stateId = `${rootId}.${definition.id}`;
+      await this.setObjectNotExistsAsync(stateId, { type: "state", common, native: {} });
+      await this.extendObjectAsync(stateId, { common });
+      if (VEHICLE_POLLING_TIMESTAMP_STATES_WITHOUT_UNIT.has(definition.id)) {
+        await this.removeStateUnit(stateId);
+      }
+      const existing = await this.getStateAsync(stateId);
+      if (!existing) {
+        const initial = definition.type === "string" ? "" : null;
+        await this.setStateAsync(stateId, { val: initial, ack: true });
+      }
+    }
+  }
+  async initializePowerSavingVehicles() {
+    if (!this.effectivePollingConfig) {
+      return;
+    }
+    const now = Date.now();
+    const settings = this.pollingSettings();
+    for (const vehicle of this.vehicles) {
+      const objectId = this.getVehicleObjectId(vehicle.vin);
+      const timestampState = await this.getStateAsync(`vehicles.${objectId}.status.sourceTimestamp`);
+      const previousStatusTime = typeof (timestampState == null ? void 0 : timestampState.val) === "number" && Number.isFinite(timestampState.val) ? timestampState.val / 1e3 : void 0;
+      if (previousStatusTime !== void 0) {
+        this.lastStatusTimes.set(vehicle.vin, previousStatusTime);
+        this.lastCanonicalStatusTimes.set(vehicle.vin, previousStatusTime);
+      }
+      this.pollingCoordinator.initialize(vehicle.vin, now, settings, previousStatusTime);
+      await this.restorePollingCounters(vehicle.vin, now);
+      await this.updateVehiclePollingDiagnostics(vehicle.vin, now);
+    }
+  }
+  async restorePollingCounters(vin, now) {
+    const rootId = `vehicles.${this.getVehicleObjectId(vin)}.polling`;
+    const today = new Date(now).toISOString().slice(0, 10);
+    const [dateState, liveState, chargingState, cacheState] = await Promise.all([
+      this.getStateAsync(`${rootId}.counterDate`),
+      this.getStateAsync(`${rootId}.liveRequestsToday`),
+      this.getStateAsync(`${rootId}.chargingRequestsToday`),
+      this.getStateAsync(`${rootId}.cacheRequestsToday`)
+    ]);
+    const date = typeof (dateState == null ? void 0 : dateState.val) === "string" ? dateState.val : "";
+    const count = (state) => typeof (state == null ? void 0 : state.val) === "number" && Number.isInteger(state.val) && state.val >= 0 ? state.val : 0;
+    this.pollingCoordinator.restoreDailyCounters(
+      vin,
+      date,
+      { live: count(liveState), charging: count(chargingState), cache: count(cacheState) },
+      today
+    );
+  }
+  async updateVehiclePollingDiagnostics(vin, now = Date.now()) {
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l;
+    const progress = this.pollingCoordinator.get(vin);
+    if (!progress) {
+      return;
+    }
+    const rootId = `vehicles.${this.getVehicleObjectId(vin)}.polling`;
+    const today = new Date(now).toISOString().slice(0, 10);
+    this.pollingCoordinator.resetDailyCounters(vin, today);
+    const current = this.pollingCoordinator.get(vin);
+    const settings = this.pollingSettings();
+    const effectiveLiveInterval = current.state === "active" || current.state === "driving" || current.state === "charging" ? settings.activeIntervalSeconds : current.state === "afterShutdown" ? settings.afterShutdownGraceSeconds > 0 ? settings.afterShutdownIntervalSeconds : 0 : settings.parkedIntervalMinutes * 60;
+    const values = {
+      vehicleState: current.state,
+      stateSource: current.source,
+      stateSince: current.stateSince,
+      lastActivity: (_a = current.lastActivity) != null ? _a : null,
+      effectiveMode: (_c = (_b = this.effectivePollingConfig) == null ? void 0 : _b.pollingMode) != null ? _c : "standard",
+      effectiveLiveInterval,
+      lastLiveAttempt: (_d = current.lastLiveAttempt) != null ? _d : null,
+      lastLiveUpdate: (_e = current.lastLiveUpdate) != null ? _e : null,
+      lastCacheUpdate: (_f = current.lastCacheUpdate) != null ? _f : null,
+      lastChargingUpdate: (_g = current.lastChargingUpdate) != null ? _g : null,
+      nextLiveUpdate: (_h = current.nextLiveAt) != null ? _h : null,
+      nextCacheUpdate: current.nextCacheAt,
+      dataAge: (_i = this.pollingCoordinator.dataAgeSeconds(vin, now)) != null ? _i : null,
+      lastLiveReason: (_j = current.lastLiveReason) != null ? _j : "",
+      liveRequestsToday: current.liveRequestsToday,
+      chargingRequestsToday: current.chargingRequestsToday,
+      cacheRequestsToday: current.cacheRequestsToday,
+      consecutiveFailures: current.consecutiveFailures,
+      backoffUntil: (_k = current.backoffUntil) != null ? _k : null,
+      lastSkipReason: (_l = current.lastSkipReason) != null ? _l : "",
+      counterDate: today
+    };
+    for (const [id, value] of Object.entries(values)) {
+      await this.setStateChangedAsync(`${rootId}.${id}`, { val: value, ack: true });
+    }
+  }
+  async recordPollingError(message) {
+    if (this.stopping) {
+      return;
+    }
+    await this.setStateChangedAsync("polling.lastError", { val: message, ack: true });
   }
   onUnload(callback) {
     if (this.unloadCallbackCalled) {

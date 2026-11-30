@@ -1,0 +1,514 @@
+import { EventEmitter } from 'node:events';
+import { createRequire, Module } from 'node:module';
+import { expect } from 'chai';
+import { normalizeConfig, type NormalizedMgSaicConfig, type PollingMode } from './config';
+import type { PowerSavingPollingCoordinator, PowerSavingPollingSettings } from './power-saving-polling';
+import {
+	SaicHttpError,
+	SaicVehicleStatusPolicyError,
+	type SaicApiClient,
+	type SaicChargingStatus,
+	type SaicLoginOptions,
+	type SaicVehicle,
+	type SaicVehicleStatus,
+	type VehicleStatusRequestOptions,
+} from './saic-client';
+
+class MockAdapterCore extends EventEmitter {
+	public readonly log = {
+		debug: (_message: string): void => undefined,
+		warn: (_message: string): void => undefined,
+		error: (_message: string): void => undefined,
+	};
+
+	public setTimeout(callback: () => void, milliseconds: number): ReturnType<typeof setTimeout> {
+		return setTimeout(callback, milliseconds);
+	}
+
+	public clearTimeout(timer: ReturnType<typeof setTimeout>): void {
+		clearTimeout(timer);
+	}
+}
+
+const testRequire = createRequire(__filename);
+const adapterCorePath = testRequire.resolve('@iobroker/adapter-core');
+const mainPath = testRequire.resolve('./main');
+const previousAdapterCoreModule = require.cache[adapterCorePath];
+const adapterCoreModule = new Module(adapterCorePath);
+adapterCoreModule.filename = adapterCorePath;
+adapterCoreModule.loaded = true;
+adapterCoreModule.exports = { Adapter: MockAdapterCore };
+require.cache[adapterCorePath] = adapterCoreModule;
+const createAdapter = testRequire('./main') as (options?: Record<string, unknown>) => unknown;
+if (previousAdapterCoreModule) {
+	require.cache[adapterCorePath] = previousAdapterCoreModule;
+} else {
+	delete require.cache[adapterCorePath];
+}
+
+const loginOptions: SaicLoginOptions = {
+	baseUrl: 'https://gateway-mg-eu.soimt.com/api.app/v1/',
+	regionCode: 'eu',
+	tenantId: '459771',
+	accountType: 'email',
+	accountIdentifier: 'test@example.com',
+	password: 'test-password',
+};
+const cachedStatus: SaicVehicleStatus = { basicVehicleStatus: { lockStatus: 1 } };
+const liveStatus: SaicVehicleStatus = { basicVehicleStatus: { lockStatus: 1 } };
+const chargingStatus: SaicChargingStatus = { chrgMgmtData: {}, rvsChargeStatus: {} };
+
+interface PowerSavingAdapterHarness {
+	refreshPowerSavingVehicleStatuses(): Promise<void>;
+	applyPollingRuntimeState(id: string, value: unknown): Promise<boolean>;
+	initializePollingRuntime(): Promise<void>;
+	createVehiclePollingObjects(vin: string): Promise<void>;
+	client: SaicApiClient;
+	loginOptions: SaicLoginOptions;
+	accessToken: string;
+	accessTokenExpiresAt: number;
+	effectivePollingConfig: NormalizedMgSaicConfig;
+	nativePollingConfig: NormalizedMgSaicConfig;
+	nativePollingMode: PollingMode;
+	pollingOverrides: Record<string, unknown>;
+	runtimeLanguage: string;
+	vehicles: SaicVehicle[];
+	manualRefreshPending: boolean;
+	pollingGeneration: number;
+	pendingCommandRefreshVins: Set<string>;
+	pollingCoordinator: PowerSavingPollingCoordinator;
+	restorePollingCounters: () => Promise<void>;
+	updateVehiclePollingDiagnostics: (...args: unknown[]) => Promise<void>;
+	createCanonicalVehicleStatusObjects: (...args: unknown[]) => Promise<void>;
+	createVehicleChargingObjects: (...args: unknown[]) => Promise<void>;
+	canAcceptPowerSavingStatus: (...args: unknown[]) => boolean;
+	recordPollingError: (...args: unknown[]) => Promise<void>;
+	setState: (...args: unknown[]) => Promise<void>;
+	authenticate: () => Promise<void>;
+	triggerRefresh: () => void;
+	scheduleNextPoll: () => void;
+}
+
+function createHarness(
+	vehicleVins: string[],
+	options: {
+		manualRefresh?: boolean;
+		initiallyActive?: boolean;
+		bumpGenerationOnRestore?: number;
+		cacheUnauthorizedResponses?: number;
+		pollingMode?: PollingMode;
+		runtimeLanguage?: string;
+		storedRuntimeOverrides?: string;
+		initialLastEventPoll?: unknown;
+	} = {},
+): {
+	adapter: PowerSavingAdapterHarness;
+	calls: { cache: number; charging: number; live: number };
+	authCalls: { count: number };
+	runtimeStates: Map<string, { val: unknown; ack: boolean }>;
+	runtimeObjects: Map<string, Record<string, unknown>>;
+	runtimeCalls: { initializePowerSaving: number; schedule: number };
+} {
+	const adapter = createAdapter() as PowerSavingAdapterHarness;
+	const calls = { cache: 0, charging: 0, live: 0 };
+	const authCalls = { count: 0 };
+	const runtimeStates = new Map<string, { val: unknown; ack: boolean }>();
+	const runtimeObjects = new Map<string, Record<string, unknown>>();
+	const runtimeCalls = { initializePowerSaving: 0, schedule: 0 };
+	if (options.storedRuntimeOverrides) {
+		runtimeStates.set('polling.internal.runtimeOverrides', { val: options.storedRuntimeOverrides, ack: true });
+	}
+	if (options.initialLastEventPoll !== undefined) {
+		runtimeStates.set('polling.lastEventPoll', { val: options.initialLastEventPoll, ack: true });
+	}
+	let restoreCount = 0;
+	let cacheResponse = cachedStatus;
+	const client = {
+		getCachedVehicleStatus: () => {
+			calls.cache += 1;
+			if (calls.cache <= (options.cacheUnauthorizedResponses ?? 0)) {
+				return Promise.reject(new SaicHttpError('Unauthorized', 401));
+			}
+			return Promise.resolve(cacheResponse);
+		},
+		getVehicleChargingStatus: () => {
+			calls.charging += 1;
+			return Promise.resolve(chargingStatus);
+		},
+		getVehicleStatus: async (
+			_requestOptions: SaicLoginOptions,
+			_token: string,
+			_vin: string,
+			_signal?: AbortSignal,
+			requestOptions?: VehicleStatusRequestOptions,
+		) => {
+			if (requestOptions?.canStartAttempt && !requestOptions.canStartAttempt()) {
+				throw new SaicVehicleStatusPolicyError();
+			}
+			await requestOptions?.onAttempt?.(1);
+			if (requestOptions?.canStartAttempt && !requestOptions.canStartAttempt()) {
+				throw new SaicVehicleStatusPolicyError();
+			}
+			requestOptions?.onAttemptStarted?.(1);
+			calls.live += 1;
+			return liveStatus;
+		},
+	} as unknown as SaicApiClient;
+	const nativePollingMode = options.pollingMode ?? 'powerSaving';
+	const nativePollingConfig = normalizeConfig({
+		pollingMode: nativePollingMode,
+		region: 'EU',
+		accountType: 'email',
+		credentialId: 'test-credential',
+	});
+	const setRuntimeState = (id: string, value: unknown, ack?: boolean): Promise<void> => {
+		const state =
+			value !== null && typeof value === 'object' && 'val' in value
+				? (value as { val: unknown; ack?: boolean })
+				: { val: value, ack };
+		runtimeStates.set(id, { val: state.val, ack: state.ack === true });
+		return Promise.resolve();
+	};
+	const mergeRuntimeObject = (id: string, value: unknown): void => {
+		const current = runtimeObjects.get(id) ?? {};
+		const update = value as Record<string, unknown>;
+		const currentCommon = current.common as Record<string, unknown> | undefined;
+		const updateCommon = update.common as Record<string, unknown> | undefined;
+		runtimeObjects.set(id, {
+			...current,
+			...update,
+			...(currentCommon || updateCommon ? { common: { ...currentCommon, ...updateCommon } } : {}),
+		});
+	};
+	Object.assign(adapter, {
+		client,
+		loginOptions,
+		accessToken: 'test-access-token',
+		accessTokenExpiresAt: Number.POSITIVE_INFINITY,
+		pollingOverrides: {},
+		nativePollingMode,
+		nativePollingConfig,
+		effectivePollingConfig: nativePollingConfig,
+		runtimeLanguage: options.runtimeLanguage ?? 'en',
+		vehicles: vehicleVins.map(vin => ({ vin })),
+		manualRefreshPending: options.manualRefresh ?? false,
+		pollingGeneration: 0,
+		pendingCommandRefreshVins: new Set<string>(),
+		restorePollingCounters: () => {
+			restoreCount += 1;
+			if (restoreCount === options.bumpGenerationOnRestore) {
+				adapter.pollingGeneration += 1;
+			}
+			return Promise.resolve();
+		},
+		updateVehiclePollingDiagnostics: () => Promise.resolve(),
+		createCanonicalVehicleStatusObjects: () => Promise.resolve(),
+		createVehicleChargingObjects: () => Promise.resolve(),
+		canAcceptPowerSavingStatus: () => true,
+		recordPollingError: () => Promise.resolve(),
+		setState: () => Promise.resolve(),
+		setStateAsync: setRuntimeState,
+		getStateAsync: (id: string) => Promise.resolve(runtimeStates.get(id) ?? null),
+		setObjectNotExistsAsync: (id: string, value: unknown) => {
+			if (!runtimeObjects.has(id)) {
+				runtimeObjects.set(id, value as Record<string, unknown>);
+			}
+			return Promise.resolve();
+		},
+		extendObjectAsync: (id: string, value: unknown) => {
+			mergeRuntimeObject(id, value);
+			return Promise.resolve();
+		},
+		setObjectAsync: (id: string, value: unknown) => {
+			runtimeObjects.set(id, value as Record<string, unknown>);
+			return Promise.resolve();
+		},
+		getObjectAsync: (id: string) => Promise.resolve(runtimeObjects.get(id) ?? null),
+		delObjectAsync: (id: string) => {
+			runtimeObjects.delete(id);
+			runtimeStates.delete(id);
+			return Promise.resolve();
+		},
+		subscribeStates: () => undefined,
+		initializePowerSavingVehicles: () => {
+			runtimeCalls.initializePowerSaving += 1;
+			return Promise.resolve();
+		},
+		authenticate: () => {
+			authCalls.count += 1;
+			adapter.accessToken = 'refreshed-access-token';
+			return Promise.resolve();
+		},
+		triggerRefresh: () => undefined,
+		scheduleNextPoll: () => {
+			runtimeCalls.schedule += 1;
+		},
+	});
+	if (options.initiallyActive) {
+		const now = Date.now();
+		cacheResponse = {
+			statusTime: now / 1000,
+			basicVehicleStatus: { lockStatus: 1, powerMode: 2 },
+		};
+		const settings: PowerSavingPollingSettings = {
+			cacheIntervalSeconds: 60,
+			activeIntervalSeconds: 60,
+			afterShutdownIntervalSeconds: 120,
+			afterShutdownGraceSeconds: 0,
+			parkedIntervalMinutes: 0,
+		};
+		for (const vehicle of adapter.vehicles) {
+			adapter.pollingCoordinator.initialize(vehicle.vin, now - 60_000, settings, now / 1000 - 60);
+			adapter.pollingCoordinator.recordCacheStatus(vehicle.vin, cacheResponse, now, settings);
+			const progress = adapter.pollingCoordinator.get(vehicle.vin)!;
+			progress.nextCacheAt = now - 1;
+			progress.nextLiveAt = now;
+		}
+	}
+	return { adapter, calls, authCalls, runtimeStates, runtimeObjects, runtimeCalls };
+}
+
+after(() => {
+	delete require.cache[mainPath];
+});
+
+describe('power-saving refresh orchestration', () => {
+	it('re-authenticates once after a cache 401 and retries without starting live work', async () => {
+		const { adapter, calls, authCalls } = createHarness(['TEST-VIN-1'], { cacheUnauthorizedResponses: 1 });
+
+		await adapter.refreshPowerSavingVehicleStatuses();
+
+		expect(calls).to.deep.equal({ cache: 2, charging: 0, live: 0 });
+		expect(authCalls.count).to.equal(1);
+	});
+
+	it('limits cache authentication retry to one request', async () => {
+		const { adapter, calls, authCalls } = createHarness(['TEST-VIN-1'], {
+			cacheUnauthorizedResponses: Number.POSITIVE_INFINITY,
+		});
+
+		await adapter.refreshPowerSavingVehicleStatuses();
+
+		expect(calls).to.deep.equal({ cache: 2, charging: 0, live: 0 });
+		expect(authCalls.count).to.equal(1);
+	});
+
+	it('keeps multiple unknown vehicles cache-only when parked polling is disabled', async () => {
+		const { adapter, calls } = createHarness(['TEST-VIN-1', 'TEST-VIN-2']);
+
+		await adapter.refreshPowerSavingVehicleStatuses();
+
+		expect(calls).to.deep.equal({ cache: 2, charging: 0, live: 0 });
+	});
+
+	it('executes a manual full refresh through the mock SAIC client', async () => {
+		const { adapter, calls } = createHarness(['TEST-VIN-1'], { manualRefresh: true });
+
+		await adapter.refreshPowerSavingVehicleStatuses();
+
+		expect(calls).to.deep.equal({ cache: 1, charging: 1, live: 1 });
+	});
+
+	it('preserves a manual refresh when the mode changes during request preparation', async () => {
+		const { adapter, calls } = createHarness(['TEST-VIN-1'], {
+			manualRefresh: true,
+			bumpGenerationOnRestore: 3,
+		});
+
+		await adapter.refreshPowerSavingVehicleStatuses();
+
+		expect(calls).to.deep.equal({ cache: 1, charging: 1, live: 1 });
+	});
+
+	it('cancels an automatic request when the mode changes during charging preparation', async () => {
+		const { adapter, calls } = createHarness(['TEST-VIN-1'], {
+			initiallyActive: true,
+			bumpGenerationOnRestore: 2,
+		});
+
+		await adapter.refreshPowerSavingVehicleStatuses();
+
+		expect(calls).to.deep.equal({ cache: 1, charging: 0, live: 0 });
+	});
+});
+
+describe('runtime polling mode selector', () => {
+	it('creates a localized writable enum and normalizes the legacy event timestamp', async () => {
+		const { adapter, runtimeObjects, runtimeStates } = createHarness([], {
+			pollingMode: 'standard',
+			runtimeLanguage: 'de',
+			initialLastEventPoll: 1_710_000_000_000,
+		});
+		runtimeObjects.set('polling.lastEventPoll', {
+			type: 'state',
+			common: { type: 'number', role: 'value.time', read: true, write: false, unit: 'ms' },
+			native: {},
+		});
+
+		await adapter.initializePollingRuntime();
+
+		const modeCommon = runtimeObjects.get('polling.mode')?.common as Record<string, unknown>;
+		expect(modeCommon).to.include({ type: 'string', role: 'text', read: true, write: true });
+		expect(modeCommon.states).to.include({
+			standard: 'Standard',
+			powerSaving: 'Erweitert (manuell)',
+			powerSavingLevel1: 'Stufe 1',
+			powerSavingLevel5: 'Stufe 5',
+		});
+		expect(runtimeObjects.has('polling.powerSavingMode')).to.equal(false);
+		const lastEventCommon = runtimeObjects.get('polling.lastEventPoll')?.common as Record<string, unknown>;
+		expect(lastEventCommon).to.include({ type: 'string', role: 'text', read: true, write: false });
+		expect(lastEventCommon).not.to.have.property('unit');
+		expect(runtimeStates.get('polling.lastEventPoll')).to.deep.equal({
+			val: '2024-03-09T16:00:00.000Z',
+			ack: true,
+		});
+
+		const withoutTimestamp = createHarness([], { pollingMode: 'standard' });
+		await withoutTimestamp.adapter.initializePollingRuntime();
+		expect(withoutTimestamp.runtimeStates.get('polling.lastEventPoll')).to.deep.equal({ val: '', ack: true });
+	});
+
+	it('removes only the obsolete powerSavingMode state during initialization', async () => {
+		const { adapter, runtimeObjects, runtimeStates } = createHarness([], { pollingMode: 'standard' });
+		const obsoleteObject = {
+			type: 'state',
+			common: { type: 'boolean', role: 'switch', read: true, write: true },
+			native: {},
+		};
+		const unrelatedObject = { type: 'state', common: { type: 'string' }, native: {} };
+		runtimeObjects.set('polling.powerSavingMode', obsoleteObject);
+		runtimeStates.set('polling.powerSavingMode', { val: true, ack: true });
+		runtimeObjects.set('polling.userCustom', unrelatedObject);
+		runtimeStates.set('polling.userCustom', { val: 'preserve me', ack: true });
+
+		await adapter.initializePollingRuntime();
+
+		expect(runtimeObjects.has('polling.powerSavingMode')).to.equal(false);
+		expect(runtimeStates.has('polling.powerSavingMode')).to.equal(false);
+		expect(runtimeObjects.get('polling.userCustom')).to.equal(unrelatedObject);
+		expect(runtimeStates.get('polling.userCustom')).to.deep.equal({ val: 'preserve me', ack: true });
+	});
+
+	it('applies and persists complete fixed profiles, including their event and command flags', async () => {
+		const { adapter, runtimeStates, runtimeCalls } = createHarness([], { pollingMode: 'standard' });
+
+		expect(await adapter.applyPollingRuntimeState('mode', 'powerSavingLevel5')).to.equal(true);
+
+		expect(adapter.effectivePollingConfig).to.include({
+			pollingMode: 'powerSaving',
+			powerSavingCacheIntervalSeconds: 60,
+			powerSavingActiveIntervalSeconds: 60,
+			powerSavingAfterShutdownIntervalSeconds: 60,
+			powerSavingAfterShutdownGraceSeconds: 600,
+			powerSavingParkedIntervalMinutes: 60,
+			powerSavingMaxLiveAttempts: 2,
+			powerSavingEventsEnabled: false,
+			powerSavingEventIntervalSeconds: 60,
+			powerSavingRefreshAfterCommand: true,
+		});
+		expect(runtimeStates.get('polling.mode')).to.deep.equal({ val: 'powerSavingLevel5', ack: true });
+		expect(runtimeStates.get('polling.cacheInterval')).to.deep.equal({ val: 60, ack: true });
+		expect(runtimeStates.get('polling.activeInterval')).to.deep.equal({ val: 60, ack: true });
+		expect(runtimeStates.get('polling.afterShutdownInterval')).to.deep.equal({ val: 60, ack: true });
+		expect(runtimeStates.get('polling.afterShutdownGrace')).to.deep.equal({ val: 600, ack: true });
+		expect(runtimeStates.get('polling.parkedInterval')).to.deep.equal({ val: 60, ack: true });
+		expect(runtimeStates.get('polling.maxLiveAttempts')).to.deep.equal({ val: 2, ack: true });
+		expect(runtimeStates.get('polling.eventsEnabled')).to.deep.equal({ val: false, ack: true });
+		expect(runtimeStates.get('polling.eventInterval')).to.deep.equal({ val: 60, ack: true });
+		expect(runtimeStates.get('polling.refreshAfterCommand')).to.deep.equal({ val: true, ack: true });
+		expect(runtimeCalls.initializePowerSaving).to.equal(1);
+		expect(runtimeCalls.schedule).to.equal(1);
+		const persisted = JSON.parse(runtimeStates.get('polling.internal.runtimeOverrides')!.val as string) as {
+			overrides: Record<string, unknown>;
+		};
+		expect(persisted.overrides).to.deep.equal({ pollingMode: 'powerSavingLevel5' });
+
+		const restarted = createHarness([], {
+			pollingMode: 'standard',
+			storedRuntimeOverrides: runtimeStates.get('polling.internal.runtimeOverrides')!.val as string,
+		});
+		await restarted.adapter.initializePollingRuntime();
+		expect(restarted.runtimeStates.get('polling.mode')).to.deep.equal({ val: 'powerSavingLevel5', ack: true });
+		expect(restarted.runtimeStates.get('polling.activeInterval')).to.deep.equal({ val: 60, ack: true });
+		expect(restarted.runtimeStates.get('polling.eventsEnabled')).to.deep.equal({ val: false, ack: true });
+	});
+
+	it('switches fixed profiles to Advanced when a setting is edited and preserves the other profile values', async () => {
+		const { adapter, runtimeStates } = createHarness([], { pollingMode: 'standard' });
+
+		expect(await adapter.applyPollingRuntimeState('mode', 'powerSavingLevel4')).to.equal(true);
+		expect(await adapter.applyPollingRuntimeState('activeInterval', 90)).to.equal(true);
+
+		expect(adapter.effectivePollingConfig).to.include({
+			pollingMode: 'powerSaving',
+			powerSavingCacheIntervalSeconds: 60,
+			powerSavingActiveIntervalSeconds: 90,
+			powerSavingParkedIntervalMinutes: 1440,
+			powerSavingEventsEnabled: false,
+			powerSavingRefreshAfterCommand: true,
+		});
+		expect(runtimeStates.get('polling.mode')).to.deep.equal({ val: 'powerSaving', ack: true });
+	});
+
+	it('keeps Standard selected when an inactive power-saving setting is edited', async () => {
+		const { adapter, runtimeStates } = createHarness([], { pollingMode: 'standard' });
+
+		expect(await adapter.applyPollingRuntimeState('cacheInterval', 120)).to.equal(true);
+
+		expect(adapter.effectivePollingConfig?.pollingMode).to.equal('standard');
+		expect(adapter.effectivePollingConfig?.powerSavingCacheIntervalSeconds).to.equal(120);
+		expect(runtimeStates.get('polling.mode')).to.deep.equal({ val: 'standard', ack: true });
+	});
+
+	it('switches between Advanced and Standard without losing the manual settings', async () => {
+		const { adapter, runtimeStates } = createHarness([], { pollingMode: 'standard' });
+		expect(await adapter.applyPollingRuntimeState('cacheInterval', 120)).to.equal(true);
+
+		expect(await adapter.applyPollingRuntimeState('mode', 'powerSaving')).to.equal(true);
+		expect(adapter.effectivePollingConfig).to.include({
+			pollingMode: 'powerSaving',
+			powerSavingCacheIntervalSeconds: 120,
+		});
+		expect(runtimeStates.get('polling.mode')).to.deep.equal({ val: 'powerSaving', ack: true });
+
+		expect(await adapter.applyPollingRuntimeState('mode', 'standard')).to.equal(true);
+		expect(adapter.effectivePollingConfig).to.include({
+			pollingMode: 'standard',
+			powerSavingCacheIntervalSeconds: 120,
+		});
+		expect(runtimeStates.get('polling.mode')).to.deep.equal({ val: 'standard', ack: true });
+		expect(runtimeStates.has('polling.powerSavingMode')).to.equal(false);
+	});
+});
+
+describe('vehicle polling diagnostic timestamps', () => {
+	it('omits units from requested timestamps and clears units on existing objects', async () => {
+		const { adapter, runtimeObjects } = createHarness([], { pollingMode: 'standard' });
+		const rootId = 'vehicles.TEST-VIN-1.polling';
+		const unitlessTimestampIds = [
+			'stateSince',
+			'nextCacheUpdate',
+			'nextLiveUpdate',
+			'lastCacheUpdate',
+			'lastActivity',
+			'backoffUntil',
+		];
+		for (const id of unitlessTimestampIds) {
+			runtimeObjects.set(`${rootId}.${id}`, {
+				type: 'state',
+				common: { name: id, type: 'number', role: 'value.time', read: true, write: false, unit: 'ms' },
+				native: {},
+			});
+		}
+
+		await adapter.createVehiclePollingObjects('TEST-VIN-1');
+
+		for (const id of unitlessTimestampIds) {
+			const common = runtimeObjects.get(`${rootId}.${id}`)?.common as Record<string, unknown>;
+			expect(common, id).not.to.have.property('unit');
+		}
+		expect((runtimeObjects.get(`${rootId}.lastLiveUpdate`)?.common as Record<string, unknown>).unit).to.equal('ms');
+		expect((runtimeObjects.get(`${rootId}.dataAge`)?.common as Record<string, unknown>).unit).to.equal('s');
+	});
+});
