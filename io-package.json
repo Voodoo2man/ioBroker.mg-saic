@@ -1,8 +1,21 @@
 {
   "common": {
     "name": "mg-saic",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "news": {
+      "0.4.0": {
+        "en": "Added five fixed power-saving profiles and a runtime selector that applies them, clarified polling timestamp displays, and documented polling behavior and diagnostics.",
+        "de": "Fünf feste Stromsparprofile und eine Laufzeitauswahl wurden hinzugefügt, Zeitstempelanzeigen geklärt und Abfrageverhalten und Diagnose dokumentiert.",
+        "ru": "Добавлено пять фиксированных профилей энергосбережения и применяющий их селектор времени выполнения, улучшенное отображение временных меток опроса и документированное поведение и диагностика опроса.",
+        "pt": "Foram adicionados cinco perfis fixos de economia de energia e um seletor de tempo de execução que os aplica, esclareceu a data e hora da pesquisa e documentou o diagnóstico.",
+        "nl": "Vijf vaste energiebesparende profielen toegevoegd en een runtime-selector die ze toepast, duidelijke tijdstempelweergaven en gedocumenteerde peilingen en diagnostische gegevens.",
+        "fr": "Ajout de cinq profils d'économie d'énergie fixes et d'un sélecteur d'exécution qui les applique, de l'horodatage des sondages et des diagnostics documentés.",
+        "it": "Aggiunti cinque profili fissi di risparmio energetico e un selettore di runtime che li applica, timestamp di polling chiari e diagnosi e comportamenti di polling documentati.",
+        "es": "Ha añadido cinco perfiles fijos de ahorro de energía y un selector de tiempo de ejecución que los aplica, ha aclarado la hora del sondeo y ha documentado el comportamiento y el diagnóstico del sondeo.",
+        "pl": "Dodano pięć stałych profili oszczędzania energii i selektor środowiska wykonawczego, który je stosuje, wyjaśniono wyświetlanie znaczników czasowych ankietowania oraz udokumentowano zachowanie ankietowania i diagnostykę.",
+        "uk": "Додано п'ять фіксованих профілів енергозбереження та селектор виконання, який застосовує їх, уточнено відображення часових міток опитування та задокументовано поведінку та діагностику опитування.",
+        "zh-cn": "添加了五个固定的省电配置文件和一个应用这些配置文件的运行时选择器，明确了轮询时间戳显示屏，并记录了轮询行为和诊断。"
+      },
       "0.3.0": {
         "en": "Reported SAIC API acceptance and success results for commands through text and boolean feedback states.",
         "de": "Meldete SAIC API-Akzeptanz und Erfolgsergebnisse für Befehle im Text- und Boolean Feedback-Status.",
@@ -80,19 +93,6 @@
         "pl": "Obniżył minimalny wymóg Node.js do 22.22.2.\nUlepszone etykiety i jednostki punktów ładowania, wymuszone bezpieczne limity interwałów sondażu i dodane referencje producenta.",
         "uk": "Знизили мінімальну вимогу Node.js до 22.22.2.\nПокращено етикетки та блоки даних зарядки, запроваджені безпечні обмеження інтервалів опитування та додані посилання на виробника.",
         "zh-cn": "将 Node.js 的最低要求降低到 22.22.2。\n改进了充电数据点标签和单位，强制执行了安全轮询间隔限制，并增加了制造商参考资料。"
-      },
-      "0.1.0": {
-        "en": "Reported real-time charging power in kW using the pack current and voltage.\nApplied confirmed profile-specific charging conversions.\nCalculated available battery energy from battery level and usable capacity.",
-        "de": "Gemeldete Echtzeit-Ladeleistung in kW mit Packstrom und Spannung.\nBestätigte profilspezifische Umrechnungen angewendet.\nBerechnete Akkuenergie aus Akkustand und nutzbarer Kapazität.",
-        "ru": "Заявленная мощность зарядки в реальном времени в кВт с использованием тока и напряжения блока.\nПрименены подтвержденные преобразования зарядки в зависимости от профиля.\nРасчет доступной энергии батареи в зависимости от уровня заряда батареи и полезной емкости.",
-        "pt": "Carga em tempo real relatada em kW usando a corrente e tensão do pacote.\nAplicou conversões de cobrança confirmadas por perfil.\nCalculou a energia disponível a partir do nível e da capacidade útil.",
-        "nl": "Gerapporteerd laadvermogen in realtime in kW op basis van de stroom en spanning van het pakket.\nBevestigde profielspecifieke laadconversies toegepast.\nBerekende de beschikbare batterij-energie op basis van het batterijniveau en de bruikbare capaciteit.",
-        "fr": "Puissance de charge en temps réel déclarée en kW selon le courant et la tension du pack.\nConversions de recharge spécifiques au profil appliquées et confirmées.\nÉnergie disponible calculée à partir de son niveau et de sa capacité utile.",
-        "it": "Potenza di ricarica in tempo reale in kW con corrente e tensione del pacco.\nConversioni di addebito confermate per profilo applicate.\nEnergia disponibile calcolata in base al livello e alla capacità utile.",
-        "es": "Potencia de carga en tiempo real en kW con la corriente y el voltaje del paquete.\nAplicó conversiones de cargos confirmadas por perfil.\nCalculó la energía disponible de la batería a partir del nivel y la capacidad útil.",
-        "pl": "Zgłoszona moc ładowania w czasie rzeczywistym w kW przy użyciu prądu i napięcia zestawu.\nZastosowano potwierdzone konwersje opłat specyficznych dla profilu.\nObliczono dostępną energię baterii na podstawie poziomu baterii i pojemności użytkowej.",
-        "uk": "Повідомляється про потужність зарядки в режимі реального часу в кВт з використанням струму та напруги пакета.\nЗастосовані підтверджені конверсії оплати для конкретного профілю.\nРозрахована доступна енергія акумулятора від рівня заряду батареї та корисної ємності.",
-        "zh-cn": "使用电池组电流和电压报告了以 kW 为单位的实时充电功率。\n应用了已确认的特定配置文件充电转换。\n根据电池电量和可用容量计算出可用电池能量。"
       }
     },
     "titleLang": {

@@ -115,7 +115,7 @@ The adapter is published on npm and available from ioBroker's Stable adapter rep
 
 ## Changelog
 
-### **WORK IN PROGRESS**
+### 0.4.0 (2026-11-30)
 
 - (Voodoo2man) Added five fixed power-saving profiles and a runtime selector that applies them, clarified polling timestamp displays, and documented polling behavior and diagnostics.
 
@@ -134,12 +134,6 @@ The adapter is published on npm and available from ioBroker's Stable adapter rep
 ### 0.1.3 (2026-11-08)
 
 - (Voodoo2man) Retry startup initialization after temporary cloud login and vehicle-list outages with bounded backoff, prevent false setting writes from triggering remote setting actions, and add the missing region labels in the Admin UI.
-
-### 0.1.2 (2026-11-08)
-
-- (Voodoo2man) Prevented unsafe or case-colliding API fields and vehicle IDs from creating duplicate datapoints, kept status IDs stable across field-casing changes, scheduled polling after each completed cycle while honoring queued manual refreshes, and removed an unused cloud-backend translation.
-- (Voodoo2man) Replaced untrusted cloud error text with English code-based diagnostics and standardized the product title as MG/SAIC across locales.
-- (Voodoo2man) Reused dynamic charging datapoints across field-name casing changes and normalized known status fields.
 
 Older changelog entries are available in [CHANGELOG_OLD.md](CHANGELOG_OLD.md).
 
