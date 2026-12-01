@@ -166,8 +166,7 @@ The adapter is published on npm and available from ioBroker's Stable adapter rep
 </a>
 
 ## Changelog
-
-### **WORK IN PROGRESS**
+### 0.5.0 (2026-12-01)
 
 - (Voodoo2man) Added per-vehicle battery-capacity resolution and overrides, logged API/profile capacity differences as informational messages, and corrected model-specific voltage and range values.
 
@@ -186,10 +185,6 @@ The adapter is published on npm and available from ioBroker's Stable adapter rep
 ### 0.1.4 (2026-11-11)
 
 - (Voodoo2man) Corrected command-response validation, status values, charging-field handling, vehicle ID reuse, and cloud polling intervals; removed the non-informative vehicle name state.
-
-### 0.1.3 (2026-11-08)
-
-- (Voodoo2man) Retry startup initialization after temporary cloud login and vehicle-list outages with bounded backoff, prevent false setting writes from triggering remote setting actions, and add the missing region labels in the Admin UI.
 
 Older changelog entries are available in [CHANGELOG_OLD.md](CHANGELOG_OLD.md).
 

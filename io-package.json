@@ -1,8 +1,21 @@
 {
   "common": {
     "name": "mg-saic",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "news": {
+      "0.5.0": {
+        "en": "Added per-vehicle battery-capacity resolution and overrides, logged API/profile capacity differences as informational messages, and corrected model-specific voltage and range values.",
+        "de": "Auflösungen und Überschreibungen pro Fahrzeug hinzugefügt, API-/Profilkapazitätsunterschiede als Hinweis protokolliert und modellspezifische Spannungs- und Reichweitenwerte korrigiert.",
+        "ru": "Добавлено разрешение и переопределения емкости аккумулятора для каждого транспортного средства, регистрация различий в емкости API/профиля в виде информационных сообщений, а также скорректированные значения напряжения и диапазона для конкретной модели.",
+        "pt": "Foram adicionadas resoluções e substituições da capacidade da bateria por veículo, registrou diferenças de API/perfil como mensagens informativas e corrigiu valores de tensão e alcance específicos do modelo.",
+        "nl": "Resolutie en overschrijvingen van de batterijcapaciteit per voertuig toegevoegd, capaciteitsverschillen tussen API's en profielen geregistreerd als informatieve berichten, en modelspecifieke spannings- en bereikwaarden gecorrigeerd.",
+        "fr": "Ajout d'une résolution et de remplacement de la capacité de la batterie par véhicule, enregistrement des différences de capacité d'API/profil sous forme de messages d'information et correction de la tension et de l'autonomie.",
+        "it": "Aggiunti risoluzione e override per veicolo, differenze di capacità API/profilo registrate come messaggi informativi e valori di tensione e autonomia corretti per modello.",
+        "es": "Añadió resolución y anulaciones de capacidad de batería por vehículo, registró las diferencias de capacidad de API y perfil como mensajes informativos y corrigió los valores de tensión y autonomía específicos del modelo.",
+        "pl": "Dodano rozdzielczość i nadpisania pojemności akumulatora w poszczególnych pojazdach, zarejestrowane różnice pojemności API/profilu jako komunikaty informacyjne oraz skorygowane wartości napięcia i zakresu specyficzne dla modelu.",
+        "uk": "Додано роздільну здатність та перевизначення ємності акумулятора для кожного автомобіля, зареєстровані відмінності ємності API/профілю як інформаційні повідомлення та виправлені значення напруги та діапазону для конкретної моделі.",
+        "zh-cn": "增加了每辆车的电池容量分辨率和覆盖范围，将API/配置文件容量差异记录为信息消息，并更正了特定型号的电压和范围值。"
+      },
       "0.4.0": {
         "en": "Added five fixed power-saving profiles and a runtime selector that applies them, clarified polling timestamp displays, and documented polling behavior and diagnostics.",
         "de": "Fünf feste Stromsparprofile und eine Laufzeitauswahl wurden hinzugefügt, Zeitstempelanzeigen geklärt und Abfrageverhalten und Diagnose dokumentiert.",
@@ -80,19 +93,6 @@
         "pl": "Zapobiegało tworzeniu zduplikowanych punktów danych przez niebezpieczne lub kolidujące przypadki pól API i identyfikatorów pojazdów, utrzymywało identyfikatory statusu stabilne we wszystkich zmianach w obudowie pola, zaplanowano ankietowanie po każdym ukończonym cyklu, przy jednoczesnym honorowaniu ręcznych odświeżeń w kolejce oraz usunięto nieużywane tłumaczenie zaplecza w chmurze.\nZastąpił niezaufany tekst błędu w chmurze diagnostyką opartą na języku angielskim i ustandaryzował tytuł produktu jako MG/SAIC we wszystkich ustawieniach regionalnych.\nPonownie wykorzystane dynamiczne punkty danych ładowania między zmianami nazwy pola i znormalizowanymi znanymi polami stanu.",
         "uk": "Запобігала створенню дублікатів точок даних для небезпечних полів API та ідентифікаторів транспортних засобів, збереження стабільності ідентифікаторів статусу у всіх зміненнях корпусу поля, запланували опитування після кожного завершеного циклу під час виконання ручного оновлення черги та видалили невикористаний переклад хмарного бекенду.\nЗамінив ненадійний текст помилки хмари діагностикою на основі англійського коду та стандартизував назву продукту як MG/SAIC у всіх локальних областях.\nПовторно використані динамічні точки зарядки між змінами корпусу назв поля та нормалізованими відомими полями стану.",
         "zh-cn": "防止不安全或大小写冲突的 API 字段和车辆 ID 创建重复的数据点，在字段外壳变化中保持状态 ID 稳定，在每个完成的周期之后安排轮询，同时遵守排队的手动刷新，并删除了未使用的云后端翻译。\n用基于英文代码的诊断替换了不可信的云端错误文本，并在所有地区将产品标题标准化为 MG/SAIC。\n在字段名称大小写更改和标准化已知状态字段中重复使用动态计费数据点。"
-      },
-      "0.1.1": {
-        "en": "Lowered the minimum Node.js requirement to 22.22.2.\nImproved charging datapoint labels and units, enforced safe polling interval limits, and added manufacturer references.",
-        "de": "Mindestanforderung für Node.js auf 22.22.2 gesenkt.\nVerbesserte Ladedaten-Etiketten und Geräte, sichere Abfrageintervalle und neue Herstellerangaben.",
-        "ru": "Минимальное требование к Node.js снижено до 22.22.2.\nУсовершенствованные этикетки и единицы измерения данных зарядки, введенные безопасные ограничения интервалов опроса и добавлены ссылки производителей.",
-        "pt": "Reduziu o requisito mínimo de Node.js para 22.22.2.\nRótulos e unidades de dados de carregamento aprimorados, limites seguros de polling e referências do fabricante.",
-        "nl": "De minimumvereiste voor Node.js is verlaagd naar 22.22.2.\nVerbeterde labels en eenheden voor oplaadpunten, handhaving van veilige polling-intervallimieten en toegevoegde referenties van de fabrikant.",
-        "fr": "L'exigence minimale de Node.js a été abaissée à 22.22.2.\nÉtiquettes et unités de recharge améliorées, intervalles d'interrogation sécurisés et ajout de références du fabricant.",
-        "it": "Ridotto il requisito minimo di Node.js a 22.22.2.\nEtichette e unità di ricarica migliorate, limiti di polling sicuri e riferimenti del produttore aggiunti.",
-        "es": "Redujo el requisito mínimo de Node.js a 22.22.2.\nSe mejoraron las etiquetas y unidades de puntos de datos de carga, se impusieron límites de sondeo seguros y se agregaron referencias de fabricantes.",
-        "pl": "Obniżył minimalny wymóg Node.js do 22.22.2.\nUlepszone etykiety i jednostki punktów ładowania, wymuszone bezpieczne limity interwałów sondażu i dodane referencje producenta.",
-        "uk": "Знизили мінімальну вимогу Node.js до 22.22.2.\nПокращено етикетки та блоки даних зарядки, запроваджені безпечні обмеження інтервалів опитування та додані посилання на виробника.",
-        "zh-cn": "将 Node.js 的最低要求降低到 22.22.2。\n改进了充电数据点标签和单位，强制执行了安全轮询间隔限制，并增加了制造商参考资料。"
       }
     },
     "titleLang": {
