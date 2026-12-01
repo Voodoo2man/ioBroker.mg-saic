@@ -208,6 +208,9 @@ describe('runtime command translations', () => {
 			'realtimePower',
 			'startTime',
 			'totalBatteryCapacity',
+			'totalBatteryCapacityRaw',
+			'batteryCapacityOverride',
+			'batteryCapacitySource',
 			'workingCurrent',
 			'workingVoltage',
 		];

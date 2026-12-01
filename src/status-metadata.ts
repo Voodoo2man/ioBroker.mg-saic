@@ -1236,7 +1236,7 @@ export function resolveChargingFieldIds(
 }
 
 /**
- * Include current available battery energy from the direct value or charge statistics.
+ * Include the derived battery-available-energy field for runtime recomputation.
  *
  * @param fields Raw charging statistics fields.
  */
@@ -1244,48 +1244,8 @@ export function getChargingStatisticsFields(
 	fields: Record<string, number | string | undefined>,
 ): [string, number | string | undefined][] {
 	const entries = Object.entries(fields).filter(([key]) => key !== 'batteryAvailableEnergy');
-	const directValue = fields.packEnergyKwh;
-	entries.push([
-		'batteryAvailableEnergy',
-		isValidBatteryEnergy(directValue) ? Number(directValue.toFixed(2)) : undefined,
-	]);
+	entries.push(['batteryAvailableEnergy', undefined]);
 	return entries;
-}
-
-/**
- * Calculate available battery energy from the published capacity and state of charge.
- *
- * @param capacityKwh Published battery capacity in kWh.
- * @param socPercent Published state of charge in percent.
- * @param directEnergyKwh Optional direct battery-energy value in kWh.
- */
-export function calculateAvailableBatteryEnergy(
-	capacityKwh: unknown,
-	socPercent: unknown,
-	directEnergyKwh?: unknown,
-): number | undefined {
-	const capacity = toFiniteNumber(capacityKwh);
-	const soc = toFiniteNumber(socPercent);
-	if (capacity !== undefined && capacity > 0 && soc !== undefined && soc >= 0 && soc <= 100) {
-		return Number(((capacity * soc) / 100).toFixed(2));
-	}
-	const directEnergy = toFiniteNumber(directEnergyKwh);
-	return directEnergy !== undefined && directEnergy >= 0 ? Number(directEnergy.toFixed(2)) : undefined;
-}
-
-function toFiniteNumber(value: unknown): number | undefined {
-	if (typeof value === 'number') {
-		return Number.isFinite(value) ? value : undefined;
-	}
-	if (typeof value === 'string' && value.trim() !== '') {
-		const parsed = Number(value);
-		return Number.isFinite(parsed) ? parsed : undefined;
-	}
-	return undefined;
-}
-
-function isValidBatteryEnergy(value: unknown): value is number {
-	return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
 /**
@@ -1335,12 +1295,13 @@ export function getVehicleStatusMetadata(key: string): VehicleStatusMetadata {
 }
 
 /**
- * Converts binary numeric codes to booleans for known indicator fields.
+ * Converts numeric API values to normalized status values.
  *
  * @param key SAIC status field name.
  * @param value Numeric value returned by the API.
+ * @param series SAIC vehicle series for documented model-specific corrections.
  */
-export function normalizeVehicleStatusValue(key: string, value: number): number | boolean | undefined {
+export function normalizeVehicleStatusValue(key: string, value: number, series?: string): number | boolean | undefined {
 	const canonicalKey = resolveVehicleStatusFieldName(key);
 	if (canonicalKey === 'statusTime') {
 		return value * 1000;
@@ -1360,7 +1321,32 @@ export function normalizeVehicleStatusValue(key: string, value: number): number 
 		return Number(coordinate.toFixed(statusScales[canonicalKey].precision));
 	}
 	const scale = statusScales[canonicalKey];
-	return scale ? Number((value * scale.factor).toFixed(scale.precision)) : value;
+	const normalizedValue = scale ? Number((value * scale.factor).toFixed(scale.precision)) : value;
+	if (canonicalKey === 'batteryVoltage' && series?.trim().replace(/\s+/g, ' ').toUpperCase() === 'AH4EM L') {
+		// Apply the measured AH4EM L correction after converting the API's 0.1 V scale.
+		return Number((normalizedValue * 0.82 + 4.85).toFixed(1));
+	}
+	return normalizedValue;
+}
+
+/**
+ * Resolve the displayed electric range, using the AS33P live estimate when available.
+ *
+ * @param series SAIC vehicle series identifier.
+ * @param reportedRange Electric range from basic vehicle status in km.
+ * @param imcuVehicleRange Live IMCU electric range from charging management in km.
+ */
+export function resolveElectricRange(
+	series: string | undefined,
+	reportedRange: number | undefined,
+	imcuVehicleRange: number | undefined,
+): number | undefined {
+	const isValidRange = (value: number | undefined): value is number =>
+		typeof value === 'number' && Number.isFinite(value) && value >= 0;
+	if (series?.trim().replace(/\s+/g, ' ').toUpperCase().startsWith('AS33P')) {
+		return isValidRange(imcuVehicleRange) ? imcuVehicleRange : undefined;
+	}
+	return isValidRange(reportedRange) ? reportedRange : undefined;
 }
 
 /**

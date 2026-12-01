@@ -18,7 +18,6 @@ var __copyProps = (to, from, except, desc) => {
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var status_metadata_exports = {};
 __export(status_metadata_exports, {
-  calculateAvailableBatteryEnergy: () => calculateAvailableBatteryEnergy,
   calculateRealtimePower: () => calculateRealtimePower,
   excludedChargingSessionFields: () => excludedChargingSessionFields,
   excludedChargingStatisticsFields: () => excludedChargingStatisticsFields,
@@ -34,6 +33,7 @@ __export(status_metadata_exports, {
   normalizeVehicleStatusValue: () => normalizeVehicleStatusValue,
   resolveChargingFieldIds: () => resolveChargingFieldIds,
   resolveChargingFieldName: () => resolveChargingFieldName,
+  resolveElectricRange: () => resolveElectricRange,
   resolveOdometerValue: () => resolveOdometerValue,
   resolveVehicleStatusFieldId: () => resolveVehicleStatusFieldId,
   resolveVehicleStatusFieldName: () => resolveVehicleStatusFieldName,
@@ -1122,34 +1122,8 @@ function resolveChargingFieldIds(fieldNames, existingFieldIds) {
 }
 function getChargingStatisticsFields(fields) {
   const entries = Object.entries(fields).filter(([key]) => key !== "batteryAvailableEnergy");
-  const directValue = fields.packEnergyKwh;
-  entries.push([
-    "batteryAvailableEnergy",
-    isValidBatteryEnergy(directValue) ? Number(directValue.toFixed(2)) : void 0
-  ]);
+  entries.push(["batteryAvailableEnergy", void 0]);
   return entries;
-}
-function calculateAvailableBatteryEnergy(capacityKwh, socPercent, directEnergyKwh) {
-  const capacity = toFiniteNumber(capacityKwh);
-  const soc = toFiniteNumber(socPercent);
-  if (capacity !== void 0 && capacity > 0 && soc !== void 0 && soc >= 0 && soc <= 100) {
-    return Number((capacity * soc / 100).toFixed(2));
-  }
-  const directEnergy = toFiniteNumber(directEnergyKwh);
-  return directEnergy !== void 0 && directEnergy >= 0 ? Number(directEnergy.toFixed(2)) : void 0;
-}
-function toFiniteNumber(value) {
-  if (typeof value === "number") {
-    return Number.isFinite(value) ? value : void 0;
-  }
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : void 0;
-  }
-  return void 0;
-}
-function isValidBatteryEnergy(value) {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 function resolveVehicleStatusFieldName(key) {
   var _a;
@@ -1181,7 +1155,7 @@ function getVehicleStatusMetadata(key) {
     ...statusUnits[canonicalKey] ? { unit: statusUnits[canonicalKey] } : {}
   };
 }
-function normalizeVehicleStatusValue(key, value) {
+function normalizeVehicleStatusValue(key, value, series) {
   const canonicalKey = resolveVehicleStatusFieldName(key);
   if (canonicalKey === "statusTime") {
     return value * 1e3;
@@ -1201,7 +1175,18 @@ function normalizeVehicleStatusValue(key, value) {
     return Number(coordinate.toFixed(statusScales[canonicalKey].precision));
   }
   const scale = statusScales[canonicalKey];
-  return scale ? Number((value * scale.factor).toFixed(scale.precision)) : value;
+  const normalizedValue = scale ? Number((value * scale.factor).toFixed(scale.precision)) : value;
+  if (canonicalKey === "batteryVoltage" && (series == null ? void 0 : series.trim().replace(/\s+/g, " ").toUpperCase()) === "AH4EM L") {
+    return Number((normalizedValue * 0.82 + 4.85).toFixed(1));
+  }
+  return normalizedValue;
+}
+function resolveElectricRange(series, reportedRange, imcuVehicleRange) {
+  const isValidRange = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+  if (series == null ? void 0 : series.trim().replace(/\s+/g, " ").toUpperCase().startsWith("AS33P")) {
+    return isValidRange(imcuVehicleRange) ? imcuVehicleRange : void 0;
+  }
+  return isValidRange(reportedRange) ? reportedRange : void 0;
 }
 function shouldDeleteUnavailableStatusValue(key) {
   return key !== "mileage";
@@ -1211,7 +1196,6 @@ function resolveOdometerValue(liveValue, cachedValue) {
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
-  calculateAvailableBatteryEnergy,
   calculateRealtimePower,
   excludedChargingSessionFields,
   excludedChargingStatisticsFields,
@@ -1227,6 +1211,7 @@ function resolveOdometerValue(liveValue, cachedValue) {
   normalizeVehicleStatusValue,
   resolveChargingFieldIds,
   resolveChargingFieldName,
+  resolveElectricRange,
   resolveOdometerValue,
   resolveVehicleStatusFieldId,
   resolveVehicleStatusFieldName,

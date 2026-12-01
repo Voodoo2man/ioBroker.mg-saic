@@ -52,6 +52,12 @@ export interface SaicVehicle {
 	modelYear?: string;
 	/** Vehicle color name. */
 	colorName?: string;
+	/** Model identifier returned by the vehicle-list API. */
+	model?: string;
+	/** Bounded model configuration discriminator pairs returned by the vehicle-list API. */
+	vehicleModelConfiguration?: Array<{ itemCode: string; itemValue: string }>;
+	/** BType discriminator when supplied in model configuration. */
+	bType?: string;
 	/** Whether this is the account's currently selected vehicle. */
 	isCurrentVehicle?: boolean;
 	/** Whether this vehicle is shared from another account. */
@@ -282,6 +288,7 @@ class SaicBodyReadError extends Error {}
 export class SaicRemoteInstructionError extends Error {}
 /** An automatic live request was stopped because its polling policy changed. */
 export class SaicVehicleStatusPolicyError extends Error {
+	/** Create an error for a request cancelled by a polling-policy change. */
 	public constructor() {
 		super('Automatic SAIC vehicle status request was cancelled because polling policy changed');
 		this.name = 'SaicVehicleStatusPolicyError';
@@ -584,10 +591,56 @@ export class SaicApiClient {
 			seenVins.add(canonicalVin);
 
 			const vehicle: SaicVehicle = { vin: record.vin };
-			for (const key of ['name', 'brandName', 'modelName', 'series', 'modelYear', 'colorName'] as const) {
-				if (typeof record[key] === 'string') {
+			for (const key of [
+				'name',
+				'brandName',
+				'modelName',
+				'series',
+				'modelYear',
+				'colorName',
+				'model',
+			] as const) {
+				if (typeof record[key] === 'string' && record[key].length <= 256) {
 					vehicle[key] = record[key];
 				}
+			}
+			if (Array.isArray(record.vehicleModelConfiguration)) {
+				vehicle.vehicleModelConfiguration = record.vehicleModelConfiguration
+					.slice(0, 100)
+					.flatMap(configuration => {
+						if (!configuration || typeof configuration !== 'object' || Array.isArray(configuration)) {
+							return [];
+						}
+						const pair = configuration as Record<string, unknown>;
+						const itemCode = pair.itemCode;
+						const itemValue = pair.itemValue;
+						const safeValue =
+							typeof itemValue === 'string'
+								? itemValue
+								: typeof itemValue === 'number' && Number.isFinite(itemValue)
+									? String(itemValue)
+									: undefined;
+						return typeof itemCode === 'string' &&
+							itemCode.length <= 128 &&
+							safeValue !== undefined &&
+							safeValue.length <= 128
+							? [{ itemCode, itemValue: safeValue }]
+							: [];
+					});
+				const bType = vehicle.vehicleModelConfiguration.find(
+					pair => pair.itemCode.trim().toLowerCase() === 'btype',
+				)?.itemValue;
+				if (bType !== undefined) {
+					vehicle.bType = bType;
+				}
+			}
+			const topLevelBType = Object.entries(record).find(([key]) => key.toLowerCase() === 'btype')?.[1];
+			if (
+				vehicle.bType === undefined &&
+				(typeof topLevelBType === 'string' ||
+					(typeof topLevelBType === 'number' && Number.isFinite(topLevelBType)))
+			) {
+				vehicle.bType = String(topLevelBType);
 			}
 			for (const key of ['isCurrentVehicle', 'isSubaccount'] as const) {
 				if (typeof record[key] === 'boolean') {
@@ -806,7 +859,9 @@ export class SaicApiClient {
 					const value =
 						identifier && typeof raw === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(raw)
 							? raw
-							: numericValue !== undefined && Number.isFinite(numericValue) && numericValue !== -128
+							: numericValue !== undefined &&
+								  Number.isFinite(numericValue) &&
+								  (numericValue !== -128 || canonicalKey === 'totalbatterycapacity')
 								? numericValue
 								: undefined;
 					setOwnRecordField(fields, fieldName, value);

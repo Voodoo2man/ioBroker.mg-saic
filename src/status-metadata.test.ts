@@ -10,10 +10,10 @@ import {
 	getChargingManagementFields,
 	resolveChargingFieldIds,
 	getChargingStatisticsFields,
-	calculateAvailableBatteryEnergy,
 	calculateRealtimePower,
 	normalizeChargingValue,
 	normalizeVehicleStatusValue,
+	resolveElectricRange,
 	resolveVehicleStatusFieldName,
 	resolveOdometerValue,
 	shouldApplySettingFeedback,
@@ -193,19 +193,12 @@ describe('getVehicleStatusMetadata', () => {
 	it('calculates available battery energy from SOC and trusted capacity', () => {
 		expect(getChargingStatisticsFields({ packEnergyKwh: 42.3 }).at(-1)).to.deep.equal([
 			'batteryAvailableEnergy',
-			42.3,
+			undefined,
 		]);
 		expect(getChargingStatisticsFields({ packEnergyKwh: 42.346 }).at(-1)).to.deep.equal([
 			'batteryAvailableEnergy',
-			42.35,
+			undefined,
 		]);
-		expect(calculateAvailableBatteryEnergy(74.3, 50)).to.equal(37.15);
-		expect(calculateAvailableBatteryEnergy(64, 50)).to.equal(32);
-		expect(calculateAvailableBatteryEnergy('64', '50')).to.equal(32);
-		expect(calculateAvailableBatteryEnergy(0, 50)).to.equal(undefined);
-		expect(calculateAvailableBatteryEnergy(64, 101)).to.equal(undefined);
-		expect(calculateAvailableBatteryEnergy(0, 101, 42.3)).to.equal(42.3);
-		expect(calculateAvailableBatteryEnergy(64, 50, 42.3)).to.equal(32);
 	});
 
 	it('keeps battery energy available as a datapoint without valid inputs', () => {
@@ -213,7 +206,6 @@ describe('getVehicleStatusMetadata', () => {
 			const fields = { packEnergyKwh: invalid } as Record<string, number | string | undefined>;
 			expect(getChargingStatisticsFields(fields).at(-1)).to.deep.equal(['batteryAvailableEnergy', undefined]);
 		}
-		expect(calculateAvailableBatteryEnergy(64, 50)).to.equal(32);
 		expect(getChargingStatisticsFields({ lastChargeEndingPower: 100 }).at(-1)).to.deep.equal([
 			'batteryAvailableEnergy',
 			undefined,
@@ -333,6 +325,21 @@ describe('getVehicleStatusMetadata', () => {
 		expect(normalizeVehicleStatusValue('statusTime', 1_792_442_089)).to.equal(1_792_442_089_000);
 		expect(normalizeVehicleStatusValue('speed', 425)).to.equal(42.5);
 		expect(normalizeVehicleStatusValue('remoteClimateStatus', 2)).to.equal(2);
+	});
+
+	it('applies the documented 12 V correction only to AH4EM L', () => {
+		expect(normalizeVehicleStatusValue('batteryVoltage', 92, 'AH4EM L')).to.equal(12.4);
+		expect(normalizeVehicleStatusValue('batteryVoltage', 92, 'ah4em   l')).to.equal(12.4);
+		expect(normalizeVehicleStatusValue('batteryVoltage', 92, 'AH4EM S')).to.equal(9.2);
+		expect(normalizeVehicleStatusValue('batteryVoltage', 92)).to.equal(9.2);
+	});
+
+	it('uses the AS33P live IMCU range instead of its unreliable reported range', () => {
+		expect(resolveElectricRange('AS33P S', 450, 321)).to.equal(321);
+		expect(resolveElectricRange('AS33P S', 450, undefined)).to.equal(undefined);
+		expect(resolveElectricRange('AS33P S', 450, -128)).to.equal(undefined);
+		expect(resolveElectricRange('EH32', 450, 321)).to.equal(450);
+		expect(resolveElectricRange('EH32', -12.8, 321)).to.equal(undefined);
 	});
 
 	it('rejects undocumented codes for boolean vehicle status fields', () => {

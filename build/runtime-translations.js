@@ -2355,6 +2355,45 @@ const chargingFieldNames = {
     uk: "\u041F\u043E\u0432\u043D\u0430 \u0454\u043C\u043D\u0456\u0441\u0442\u044C \u0431\u0430\u0442\u0430\u0440\u0435\u0457",
     "zh-cn": "\u7535\u6C60\u603B\u5BB9\u91CF"
   },
+  totalBatteryCapacityRaw: {
+    en: "Raw total battery capacity",
+    de: "Rohe Batteriekapazit\xE4t (API)",
+    ru: "\u0418\u0441\u0445\u043E\u0434\u043D\u0430\u044F \u0435\u043C\u043A\u043E\u0441\u0442\u044C \u0430\u043A\u043A\u0443\u043C\u0443\u043B\u044F\u0442\u043E\u0440\u0430 (API)",
+    pt: "Capacidade bruta da bateria (API)",
+    nl: "Ruwe batterijcapaciteit (API)",
+    fr: "Capacit\xE9 brute de la batterie (API)",
+    it: "Capacit\xE0 batteria grezza (API)",
+    es: "Capacidad bruta de la bater\xEDa (API)",
+    pl: "Surowa pojemno\u015B\u0107 akumulatora (API)",
+    uk: "\u0412\u0438\u0445\u0456\u0434\u043D\u0430 \u0454\u043C\u043D\u0456\u0441\u0442\u044C \u0430\u043A\u0443\u043C\u0443\u043B\u044F\u0442\u043E\u0440\u0430 (API)",
+    "zh-cn": "\u7535\u6C60\u539F\u59CB\u5BB9\u91CF\uFF08API\uFF09"
+  },
+  batteryCapacityOverride: {
+    en: "Battery capacity override",
+    de: "Manuelle Batteriekapazit\xE4t",
+    ru: "\u0420\u0443\u0447\u043D\u0430\u044F \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0430 \u0435\u043C\u043A\u043E\u0441\u0442\u0438 \u0430\u043A\u043A\u0443\u043C\u0443\u043B\u044F\u0442\u043E\u0440\u0430",
+    pt: "Capacidade da bateria definida manualmente",
+    nl: "Handmatige batterijcapaciteit",
+    fr: "Capacit\xE9 de batterie manuelle",
+    it: "Capacit\xE0 batteria manuale",
+    es: "Capacidad de bater\xEDa manual",
+    pl: "R\u0119czne ustawienie pojemno\u015Bci akumulatora",
+    uk: "\u0420\u0443\u0447\u043D\u0435 \u043D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F \u0454\u043C\u043D\u043E\u0441\u0442\u0456 \u0430\u043A\u0443\u043C\u0443\u043B\u044F\u0442\u043E\u0440\u0430",
+    "zh-cn": "\u624B\u52A8\u8BBE\u7F6E\u7535\u6C60\u5BB9\u91CF"
+  },
+  batteryCapacitySource: {
+    en: "Battery capacity source",
+    de: "Quelle der Batteriekapazit\xE4t",
+    ru: "\u0418\u0441\u0442\u043E\u0447\u043D\u0438\u043A \u0434\u0430\u043D\u043D\u044B\u0445 \u0435\u043C\u043A\u043E\u0441\u0442\u0438 \u0430\u043A\u043A\u0443\u043C\u0443\u043B\u044F\u0442\u043E\u0440\u0430",
+    pt: "Origem da capacidade da bateria",
+    nl: "Bron van batterijcapaciteit",
+    fr: "Source de la capacit\xE9 de la batterie",
+    it: "Origine della capacit\xE0 della batteria",
+    es: "Origen de la capacidad de la bater\xEDa",
+    pl: "\u0179r\xF3d\u0142o pojemno\u015Bci akumulatora",
+    uk: "\u0414\u0436\u0435\u0440\u0435\u043B\u043E \u0434\u0430\u043D\u0438\u0445 \u0454\u043C\u043D\u043E\u0441\u0442\u0456 \u0430\u043A\u0443\u043C\u0443\u043B\u044F\u0442\u043E\u0440\u0430",
+    "zh-cn": "\u7535\u6C60\u5BB9\u91CF\u6765\u6E90"
+  },
   workingCurrent: {
     en: "Charging current",
     de: "Ladestrom",

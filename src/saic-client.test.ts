@@ -160,7 +160,15 @@ describe('SaicApiClient vehicle list', () => {
 						code: 0,
 						data: {
 							vinList: [
-								{ vin: 'LSJWH4099NS012345', name: 'MG4', modelName: 'MG4', modelYear: '2023' },
+								{
+									vin: 'LSJWH4099NS012345',
+									name: 'MG4',
+									modelName: 'MG4',
+									modelYear: '2023',
+									model: 'EH32',
+									vehicleModelConfiguration: [{ itemCode: 'bTyPe', itemValue: '1' }],
+									bType: '1',
+								},
 								{ vin: '../invalid', name: 'invalid' },
 							],
 						},
@@ -171,11 +179,52 @@ describe('SaicApiClient vehicle list', () => {
 		const client = new SaicApiClient(fetchFunction, () => 1_700_000_000_123);
 
 		expect(await client.listVehicles(options, 'test-access-token')).to.deep.equal([
-			{ vin: 'LSJWH4099NS012345', name: 'MG4', modelName: 'MG4', modelYear: '2023' },
+			{
+				vin: 'LSJWH4099NS012345',
+				name: 'MG4',
+				modelName: 'MG4',
+				modelYear: '2023',
+				model: 'EH32',
+				vehicleModelConfiguration: [{ itemCode: 'bTyPe', itemValue: '1' }],
+				bType: '1',
+			},
 		]);
 		expect(requestUrl?.href).to.equal('https://gateway-mg-eu.soimt.com/api.app/v1/vehicle/list');
 		expect(requestInit?.method).to.equal('GET');
 		expect(new Headers(requestInit?.headers).get('blade-auth')).to.equal('test-access-token');
+	});
+
+	it('bounds and validates untrusted model configuration without inferring missing values', async () => {
+		const client = new SaicApiClient(() =>
+			Promise.resolve(
+				new Response(
+					JSON.stringify({
+						code: 0,
+						data: {
+							vinList: [
+								{
+									vin: 'LSJWH4099NS012346',
+									model: 'EH32',
+									vehicleModelConfiguration: [
+										{ itemCode: 'BType', itemValue: 1 },
+										{ itemCode: 'unsafe', itemValue: {} },
+										...Array.from({ length: 110 }, (_, index) => ({
+											itemCode: `x${index}`,
+											itemValue: 'x',
+										})),
+									],
+								},
+							],
+						},
+					}),
+				),
+			),
+		);
+		const [vehicle] = await client.listVehicles(options, 'test-access-token');
+		expect(vehicle.model).to.equal('EH32');
+		expect(vehicle.bType).to.equal('1');
+		expect(vehicle.vehicleModelConfiguration).to.have.length(99);
+		expect(vehicle.vehicleModelConfiguration?.some(pair => pair.itemCode === 'unsafe')).to.equal(false);
 	});
 
 	it('keeps the first vehicle when VINs differ only by case', async () => {
@@ -1740,7 +1789,11 @@ describe('SaicApiClient charging status', () => {
 								WORKINGCURRENT: '123.4',
 								MISSINGVALUE: '-128',
 							},
-							rvsChargeStatus: { PACKENERGYKWH: 32, STATUSNOTE: 'Lädt' },
+							rvsChargeStatus: {
+								PACKENERGYKWH: 32,
+								STATUSNOTE: 'Lädt',
+								TOTALBATTERYCAPACITY: -128,
+							},
 						},
 					}),
 				),
@@ -1760,7 +1813,7 @@ describe('SaicApiClient charging status', () => {
 				workingCurrent: 123.4,
 				MISSINGVALUE: undefined,
 			},
-			rvsChargeStatus: { packEnergyKwh: 32, STATUSNOTE: undefined },
+			rvsChargeStatus: { packEnergyKwh: 32, STATUSNOTE: undefined, totalBatteryCapacity: -128 },
 		});
 	});
 
