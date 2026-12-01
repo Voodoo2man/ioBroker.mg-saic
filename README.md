@@ -115,7 +115,7 @@ The adapter is published on npm and available from ioBroker's Stable adapter rep
 
 ## Changelog
 
-### 0.4.0 (2026-11-30)
+### 0.4.0 (2026-12-01)
 
 - (Voodoo2man) Added five fixed power-saving profiles and a runtime selector that applies them, clarified polling timestamp displays, and documented polling behavior and diagnostics.
 
