@@ -40,6 +40,8 @@ var import_runtime_translations = require("./runtime-translations");
 var import_command_feedback = require("./command-feedback");
 var import_vehicle_object_ids = require("./vehicle-object-ids");
 var import_battery_capacity = require("./battery-capacity");
+var import_state_of_charge = require("./state-of-charge");
+var import_battery_profiles = require("./battery-profiles");
 const chargingGroups = [
   { source: "chrgMgmtData", id: "session", name: "chargingManagement" },
   { source: "rvsChargeStatus", id: "statistics", name: "chargeStatus" }
@@ -223,7 +225,8 @@ class MgSaic extends utils.Adapter {
   pollingOverrides = {};
   pollingCoordinator = new import_power_saving_polling.PowerSavingPollingCoordinator();
   pendingCommandRefreshVins = /* @__PURE__ */ new Set();
-  batteryCapacityOverrides = /* @__PURE__ */ new Map();
+  batteryGrossCapacityOverrides = /* @__PURE__ */ new Map();
+  batteryNetCapacityOverrides = /* @__PURE__ */ new Map();
   batteryRawValues = /* @__PURE__ */ new Map();
   batterySocValues = /* @__PURE__ */ new Map();
   vehicleElectricRanges = /* @__PURE__ */ new Map();
@@ -371,7 +374,9 @@ class MgSaic extends utils.Adapter {
         }
         await this.delObjectAsync(`vehicles.${vehicleObjectId}.canonicalStatus`, { recursive: true });
       }
-      this.subscribeStates("vehicles.*.status.charging.statistics.batteryCapacityOverride");
+      this.subscribeStates("vehicles.*.status.charging.statistics.batteryCapacityGrossOverride");
+      this.subscribeStates("vehicles.*.status.charging.statistics.batteryCapacityNetOverride");
+      this.subscribeStates("vehicles.*.status.charging.statistics.batteryCapacityOverridesCommit");
       await this.initializePowerSavingVehicles();
       try {
         await this.restorePendingSettingEdits();
@@ -892,6 +897,7 @@ class MgSaic extends utils.Adapter {
               break;
             }
             const details = error instanceof Error ? error.message : "Unknown charging data error";
+            await this.markStateOfChargeUnavailable(vehicle.vin);
             statusErrors.push(`Charging data request failed for ${vehicle.vin}: ${details}`);
             this.log.warn(`Could not retrieve charging data for vehicle ${vehicle.vin}: ${details}`);
           }
@@ -1235,6 +1241,9 @@ class MgSaic extends utils.Adapter {
                   if (this.stopping || !manualRefresh && generation !== this.pollingGeneration) {
                     return;
                   }
+                  void this.markStateOfChargeUnavailable(vehicle.vin).catch(
+                    () => this.log.debug("Could not clear unavailable state-of-charge data.")
+                  );
                   const details = error instanceof Error ? error.message : "Unknown charging data error";
                   statusErrors.push(`Charging data request failed for ${vehicle.vin}: ${details}`);
                   this.log.debug(`Could not retrieve charging data for ${vehicle.vin}: ${details}`);
@@ -1359,13 +1368,19 @@ class MgSaic extends utils.Adapter {
     }
     const batteryVehicle = this.vehicles.find(({ vin }) => {
       const ids = this.batteryStateIds.get(vin.toLowerCase());
-      return ids && eventId === `${this.namespace}.${ids.override}`;
+      return ids && [ids.grossOverride, ids.netOverride, ids.overridesCommit].some(
+        (id2) => eventId === `${this.namespace}.${id2}`
+      );
     });
     if (batteryVehicle) {
-      void this.enqueueBatteryWork(
-        batteryVehicle.vin,
-        () => this.handleBatteryCapacityOverride(batteryVehicle.vin, state)
-      ).catch(() => this.log.error("Could not process battery capacity override"));
+      const ids = this.batteryStateIds.get(batteryVehicle.vin.toLowerCase());
+      void this.enqueueBatteryWork(batteryVehicle.vin, () => {
+        if (eventId === `${this.namespace}.${ids.overridesCommit}`) {
+          return this.handleBatteryCapacityPairCommit(batteryVehicle.vin, state);
+        }
+        const kind = eventId === `${this.namespace}.${ids.grossOverride}` ? "gross" : "net";
+        return this.handleBatteryCapacityOverride(batteryVehicle.vin, state, kind);
+      }).catch(() => this.log.error("Could not process battery capacity override"));
       return;
     }
     const settingAction = settingActions.find(
@@ -1921,21 +1936,18 @@ class MgSaic extends utils.Adapter {
   async createVehicleChargingObjects(vin, charging, series) {
     return this.enqueueBatteryWork(vin, async () => {
       const rawCapacity = (0, import_battery_capacity.getRawBatteryCapacity)(charging);
-      const socEntry = Object.entries(charging.chrgMgmtData).find(
-        ([key]) => key.toLowerCase() === "bmspacksocdsp"
-      );
-      const imcuRangeEntry = Object.entries(charging.chrgMgmtData).find(
-        ([key]) => key.toLowerCase() === "imcuvehelecrng"
-      );
-      const imcuRange = typeof (imcuRangeEntry == null ? void 0 : imcuRangeEntry[1]) === "number" ? (0, import_status_metadata.normalizeChargingValue)("imcuVehElecRng", imcuRangeEntry[1], series) : void 0;
+      const rawSoc = (0, import_status_metadata.getChargingFieldValue)(charging.chrgMgmtData, "bmsPackSOCDsp");
+      const socResolution = (0, import_state_of_charge.resolveStateOfCharge)(rawSoc);
+      const receivedAt = Date.now();
+      const rawImcuRange = (0, import_status_metadata.getChargingFieldValue)(charging.chrgMgmtData, "imcuVehElecRng");
+      const imcuRange = typeof rawImcuRange === "number" ? (0, import_status_metadata.normalizeChargingValue)("imcuVehElecRng", rawImcuRange, series) : void 0;
       if (typeof imcuRange === "number" && Number.isFinite(imcuRange) && imcuRange >= 0) {
         this.vehicleElectricRanges.set(vin.toLowerCase(), imcuRange);
       }
       this.batteryRawValues.set(vin.toLowerCase(), rawCapacity);
-      this.batterySocValues.set(
-        vin.toLowerCase(),
-        typeof (socEntry == null ? void 0 : socEntry[1]) === "number" ? (0, import_status_metadata.normalizeChargingValue)("bmsPackSOCDsp", socEntry[1], series) : void 0
-      );
+      this.batterySocValues.set(vin.toLowerCase(), socResolution.stateOfCharge);
+      await this.ensureVehicleEnergyStates(vin);
+      await this.writeStateOfCharge(vin, socResolution.stateOfCharge, socResolution.source, receivedAt);
       await this.writeVehicleChargingObjects(vin, charging, series);
       const resolvedElectricRange = (0, import_status_metadata.resolveElectricRange)(
         series,
@@ -1953,6 +1965,7 @@ class MgSaic extends utils.Adapter {
   async writeVehicleChargingObjects(vin, charging, series) {
     var _a, _b;
     await this.ensureVehicleChargingGroups(vin);
+    await this.ensureChargingDiagnosticStates(vin);
     const rootId = `vehicles.${this.getVehicleObjectId(vin)}.status.charging`;
     const existingObjects = await this.getObjectListAsync({
       startkey: `${this.namespace}.${rootId}.`,
@@ -1991,7 +2004,13 @@ class MgSaic extends utils.Adapter {
         }
         const value = valuesByField.get(responseField);
         const canonicalField = (0, import_status_metadata.resolveChargingFieldName)(field);
-        if (canonicalField === "totalBatteryCapacity" || canonicalField === "batteryAvailableEnergy") {
+        if (["totalbatterycapacity", "batterycapacitysource", "batterycapacityoverride"].includes(
+          canonicalField.toLowerCase()
+        )) {
+          await this.delObjectAsync(`${groupId}.${field}`);
+          continue;
+        }
+        if (canonicalField === "batteryAvailableEnergy") {
           continue;
         }
         if (excludedFields.some((excludedField) => excludedField === canonicalField)) {
@@ -1999,11 +2018,20 @@ class MgSaic extends utils.Adapter {
           continue;
         }
         const stateId = `${groupId}.${field}`;
-        if (value === void 0 && canonicalField !== "realtimePower" && canonicalField !== "batteryAvailableEnergy") {
+        if (value === void 0 && canonicalField !== "realtimePower" && canonicalField !== "bmsPackSOCDsp" && canonicalField !== "batteryAvailableEnergy") {
           await this.delObjectAsync(stateId);
           continue;
         }
-        const normalizedValue = canonicalField === "realtimePower" ? (0, import_status_metadata.calculateRealtimePower)(charging.chrgMgmtData.bmsPackCrnt, charging.chrgMgmtData.bmsPackVol) : value === void 0 ? void 0 : (0, import_status_metadata.normalizeChargingValue)(canonicalField, value, series);
+        const normalizedValue = canonicalField === "realtimePower" ? (0, import_status_metadata.calculateRealtimePower)(
+          (0, import_status_metadata.getChargingFieldValue)(charging.chrgMgmtData, "bmsPackCrnt"),
+          (0, import_status_metadata.getChargingFieldValue)(charging.chrgMgmtData, "bmsPackVol"),
+          (0, import_status_metadata.getChargingFieldValue)(charging.chrgMgmtData, "bmsPackCrntV")
+        ) : canonicalField === "bmsPackSOCDsp" && value === void 0 ? null : value === void 0 ? void 0 : (0, import_status_metadata.normalizeChargingValue)(
+          canonicalField,
+          value,
+          series,
+          canonicalField === "bmsChrgOtptCrntReq" ? (0, import_status_metadata.getChargingFieldValue)(charging.chrgMgmtData, "bmsChrgOtptCrntReqV") : void 0
+        );
         if (normalizedValue === void 0 && canonicalField !== "batteryAvailableEnergy") {
           await this.delObjectAsync(stateId);
           continue;
@@ -2047,10 +2075,87 @@ class MgSaic extends utils.Adapter {
         await this.setStateAsync(stateId, { val: value, ack: true });
       }
     }
+    await this.writeChargingDiagnosticValues(vin, charging.chrgMgmtData);
     await this.delObjectAsync(`vehicles.${this.getVehicleObjectId(vin)}.charging`, { recursive: true });
   }
+  async ensureChargingDiagnosticStates(vin) {
+    const sessionId = `vehicles.${this.getVehicleObjectId(vin)}.status.charging.session`;
+    for (const field of ["bmsPackSOCDspRaw", "bmsPackCrntRaw", "bmsPackVolRaw"]) {
+      const id = `${sessionId}.${field}`;
+      const common = {
+        name: (0, import_runtime_translations.getChargingFieldName)(field),
+        type: "number",
+        role: "value",
+        read: true,
+        write: false
+      };
+      await this.setObjectNotExistsAsync(id, { type: "state", common, native: {} });
+      await this.extendObjectAsync(id, { common });
+    }
+  }
+  async writeChargingDiagnosticValues(vin, fields) {
+    const sessionId = `vehicles.${this.getVehicleObjectId(vin)}.status.charging.session`;
+    for (const [field, rawField] of [
+      ["bmsPackSOCDspRaw", "bmsPackSOCDsp"],
+      ["bmsPackCrntRaw", "bmsPackCrnt"],
+      ["bmsPackVolRaw", "bmsPackVol"]
+    ]) {
+      const value = (0, import_status_metadata.getChargingFieldValue)(fields, rawField);
+      await this.setStateAsync(`${sessionId}.${field}`, {
+        val: typeof value === "number" && Number.isFinite(value) ? value : null,
+        ack: true
+      });
+    }
+  }
+  async ensureVehicleEnergyStates(vin) {
+    const statusId = `vehicles.${this.getVehicleObjectId(vin)}.status`;
+    const energyId = `${statusId}.energy`;
+    await this.setObjectNotExistsAsync(statusId, {
+      type: "channel",
+      common: { name: (0, import_runtime_translations.getRuntimeName)("currentStatus") },
+      native: {}
+    });
+    await this.setObjectNotExistsAsync(energyId, {
+      type: "channel",
+      common: { name: (0, import_runtime_translations.getRuntimeName)("energy") },
+      native: {}
+    });
+    await this.extendObjectAsync(energyId, { common: { name: (0, import_runtime_translations.getRuntimeName)("energy") } });
+    for (const [field, type, role] of [
+      ["stateOfCharge", "number", "value.battery"],
+      ["stateOfChargeSource", "string", "text"],
+      ["stateOfChargeUpdatedAt", "number", "date"]
+    ]) {
+      const id = `${energyId}.${field}`;
+      const common = {
+        name: (0, import_runtime_translations.getChargingFieldName)(field),
+        type,
+        role,
+        read: true,
+        write: false,
+        ...field === "stateOfCharge" ? { unit: "%" } : {}
+      };
+      await this.setObjectNotExistsAsync(id, { type: "state", common, native: {} });
+      await this.extendObjectAsync(id, { common });
+    }
+  }
+  async writeStateOfCharge(vin, value, source, updatedAt) {
+    await this.ensureVehicleEnergyStates(vin);
+    const energyId = `vehicles.${this.getVehicleObjectId(vin)}.status.energy`;
+    await this.setStateAsync(`${energyId}.stateOfCharge`, { val: value, ack: true });
+    await this.setStateAsync(`${energyId}.stateOfChargeSource`, { val: source, ack: true });
+    await this.setStateAsync(`${energyId}.stateOfChargeUpdatedAt`, { val: updatedAt, ack: true });
+  }
+  async markStateOfChargeUnavailable(vin) {
+    await this.enqueueBatteryWork(vin, async () => {
+      this.batterySocValues.set(vin.toLowerCase(), null);
+      await this.writeStateOfCharge(vin, null, "unavailable", null);
+      await this.reconcileBatteryCapacity(vin);
+    });
+  }
   async ensureBatteryCapacityStates(vehicle) {
-    var _a, _b, _c, _d, _e;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m;
+    const key = vehicle.vin.toLowerCase();
     const vehicleRootId = `vehicles.${this.getVehicleObjectId(vehicle.vin)}.status.charging`;
     const rootId = `${vehicleRootId}.statistics`;
     const objects = await this.getObjectListAsync({
@@ -2066,34 +2171,48 @@ class MgSaic extends utils.Adapter {
         }
       }
     }
-    const sessionRootId = `${vehicleRootId}.session`;
-    const sessionObjects = await this.getObjectListAsync({
-      startkey: `${this.namespace}.${sessionRootId}.`,
-      endkey: `${this.namespace}.${sessionRootId}.\u9999`
-    });
-    const legacyCapacityRow = sessionObjects.rows.find((row) => {
-      const prefix = `${this.namespace}.${sessionRootId}.`;
-      return row.value.type === "state" && row.id.startsWith(prefix) && row.id.slice(prefix.length).toLowerCase() === "totalbatterycapacity";
-    });
-    const legacyCapacity = legacyCapacityRow ? `${sessionRootId}.${legacyCapacityRow.id.slice(`${this.namespace}.${sessionRootId}.`.length)}` : void 0;
+    const legacyNetOverride = `${rootId}.${(_a = existing.get("batterycapacityoverride")) != null ? _a : "batteryCapacityOverride"}`;
+    const sessionPrefix = `${this.namespace}.${vehicleRootId}.session.`;
+    const legacySessionCapacityIds = (await this.getObjectListAsync({
+      startkey: sessionPrefix,
+      endkey: `${this.namespace}.${vehicleRootId}.session.\u9999`
+    })).rows.filter(
+      (row) => row.value.type === "state" && row.id.startsWith(sessionPrefix) && row.id.slice(sessionPrefix.length).toLowerCase() === "totalbatterycapacity"
+    ).map((row) => `${vehicleRootId}.session.${row.id.slice(sessionPrefix.length)}`);
     const ids = {
-      capacity: `${rootId}.${(_a = existing.get("totalbatterycapacity")) != null ? _a : "totalBatteryCapacity"}`,
       raw: `${rootId}.${(_b = existing.get("totalbatterycapacityraw")) != null ? _b : "totalBatteryCapacityRaw"}`,
-      override: `${rootId}.${(_c = existing.get("batterycapacityoverride")) != null ? _c : "batteryCapacityOverride"}`,
-      source: `${rootId}.${(_d = existing.get("batterycapacitysource")) != null ? _d : "batteryCapacitySource"}`,
-      energy: `${rootId}.${(_e = existing.get("batteryavailableenergy")) != null ? _e : "batteryAvailableEnergy"}`,
-      ...legacyCapacity ? { legacyCapacity } : {}
+      grossOverride: `${rootId}.${(_c = existing.get("batterycapacitygrossoverride")) != null ? _c : "batteryCapacityGrossOverride"}`,
+      netOverride: `${rootId}.${(_d = existing.get("batterycapacitynetoverride")) != null ? _d : "batteryCapacityNetOverride"}`,
+      gross: `${rootId}.${(_e = existing.get("batterycapacitygross")) != null ? _e : "batteryCapacityGross"}`,
+      net: `${rootId}.${(_f = existing.get("batterycapacitynet")) != null ? _f : "batteryCapacityNet"}`,
+      grossSource: `${rootId}.${(_g = existing.get("batterycapacitygrosssource")) != null ? _g : "batteryCapacityGrossSource"}`,
+      netSource: `${rootId}.${(_h = existing.get("batterycapacitynetsource")) != null ? _h : "batteryCapacityNetSource"}`,
+      profileCandidates: `${rootId}.${(_i = existing.get("batterycapacityprofilecandidates")) != null ? _i : "batteryCapacityProfileCandidates"}`,
+      overridesCommit: `${rootId}.${(_j = existing.get("batterycapacityoverridescommit")) != null ? _j : "batteryCapacityOverridesCommit"}`,
+      overrideError: `${rootId}.${(_k = existing.get("batterycapacityoverrideerror")) != null ? _k : "batteryCapacityOverrideError"}`,
+      energy: `${rootId}.${(_l = existing.get("batteryavailableenergy")) != null ? _l : "batteryAvailableEnergy"}`
     };
-    this.batteryStateIds.set(vehicle.vin.toLowerCase(), ids);
+    this.batteryStateIds.set(key, ids);
+    const existingNetRow = objects.rows.find((row) => row.id === `${this.namespace}.${ids.netOverride}`);
+    const migrationVersion = (_m = existingNetRow == null ? void 0 : existingNetRow.value.native) == null ? void 0 : _m.batteryCapacityMigrationVersion;
+    const [savedGross, savedNet, savedLegacy, pendingCommit] = await Promise.all([
+      this.getStateAsync(ids.grossOverride),
+      this.getStateAsync(ids.netOverride),
+      this.getStateAsync(legacyNetOverride),
+      this.getStateAsync(ids.overridesCommit)
+    ]);
+    let grossOverride = savedGross && (0, import_battery_capacity.validBatteryCapacityOverride)(savedGross.val) ? savedGross.val : 0;
+    let netOverride = savedNet && (0, import_battery_capacity.validBatteryCapacityOverride)(savedNet.val) ? savedNet.val : 0;
+    const migrationPending = (!savedNet || !(0, import_battery_capacity.validBatteryCapacityOverride)(savedNet.val)) && migrationVersion !== 1 && savedLegacy != null && (0, import_battery_capacity.validBatteryCapacityOverride)(savedLegacy.val) && savedLegacy.val > 0;
+    if (migrationPending) {
+      netOverride = savedLegacy.val;
+    }
+    const pendingPair = pendingCommit && !pendingCommit.ack ? (0, import_battery_capacity.parseBatteryCapacityOverridesCommit)(pendingCommit.val) : void 0;
+    if (pendingPair) {
+      grossOverride = pendingPair.gross;
+      netOverride = pendingPair.net;
+    }
     const definitions = [
-      {
-        id: ids.capacity,
-        name: (0, import_runtime_translations.getChargingFieldName)("totalBatteryCapacity"),
-        type: "number",
-        role: "value.energy",
-        write: false,
-        unit: "kWh"
-      },
       {
         id: ids.raw,
         name: (0, import_runtime_translations.getChargingFieldName)("totalBatteryCapacityRaw"),
@@ -2103,8 +2222,8 @@ class MgSaic extends utils.Adapter {
         unit: "kWh"
       },
       {
-        id: ids.override,
-        name: (0, import_runtime_translations.getChargingFieldName)("batteryCapacityOverride"),
+        id: ids.grossOverride,
+        name: (0, import_runtime_translations.getChargingFieldName)("batteryCapacityGrossOverride"),
         type: "number",
         role: "level",
         write: true,
@@ -2113,10 +2232,50 @@ class MgSaic extends utils.Adapter {
         min: 0
       },
       {
-        id: ids.source,
-        name: (0, import_runtime_translations.getChargingFieldName)("batteryCapacitySource"),
+        id: ids.netOverride,
+        name: (0, import_runtime_translations.getChargingFieldName)("batteryCapacityNetOverride"),
+        type: "number",
+        role: "level",
+        write: true,
+        unit: "kWh",
+        def: 0,
+        min: 0
+      },
+      {
+        id: ids.gross,
+        name: (0, import_runtime_translations.getChargingFieldName)("batteryCapacityGross"),
+        type: "number",
+        role: "value.energy",
+        write: false,
+        unit: "kWh"
+      },
+      {
+        id: ids.net,
+        name: (0, import_runtime_translations.getChargingFieldName)("batteryCapacityNet"),
+        type: "number",
+        role: "value.energy",
+        write: false,
+        unit: "kWh"
+      },
+      {
+        id: ids.grossSource,
+        name: (0, import_runtime_translations.getChargingFieldName)("batteryCapacityGrossSource"),
         type: "string",
         role: "text",
+        write: false
+      },
+      {
+        id: ids.netSource,
+        name: (0, import_runtime_translations.getChargingFieldName)("batteryCapacityNetSource"),
+        type: "string",
+        role: "text",
+        write: false
+      },
+      {
+        id: ids.profileCandidates,
+        name: (0, import_runtime_translations.getChargingFieldName)("batteryCapacityProfileCandidates"),
+        type: "string",
+        role: "json",
         write: false
       },
       {
@@ -2126,6 +2285,20 @@ class MgSaic extends utils.Adapter {
         role: "value.energy",
         write: false,
         unit: "kWh"
+      },
+      {
+        id: ids.overridesCommit,
+        name: (0, import_runtime_translations.getChargingFieldName)("batteryCapacityOverridesCommit"),
+        type: "string",
+        role: "json",
+        write: true
+      },
+      {
+        id: ids.overrideError,
+        name: (0, import_runtime_translations.getChargingFieldName)("batteryCapacityOverrideError"),
+        type: "string",
+        role: "text",
+        write: false
       }
     ];
     for (const definition of definitions) {
@@ -2142,15 +2315,70 @@ class MgSaic extends utils.Adapter {
       await this.setObjectNotExistsAsync(definition.id, { type: "state", common, native: {} });
       await this.extendObjectAsync(definition.id, { common });
     }
-    const savedOverride = await this.getStateAsync(ids.override);
-    const override = savedOverride && (savedOverride.val === 0 || (0, import_battery_capacity.validPositiveCapacity)(savedOverride.val)) ? savedOverride.val : 0;
-    this.batteryCapacityOverrides.set(vehicle.vin.toLowerCase(), override);
-    if (!savedOverride || savedOverride.val !== override || !savedOverride.ack) {
-      await this.setStateAsync(ids.override, { val: override, ack: true });
+    this.batteryGrossCapacityOverrides.set(key, grossOverride);
+    this.batteryNetCapacityOverrides.set(key, netOverride);
+    await this.persistBatteryCapacityOverrides(vehicle.vin);
+    await this.extendObjectAsync(ids.netOverride, { native: { batteryCapacityMigrationVersion: 1 } });
+    if (existing.has("batterycapacityoverride")) {
+      await this.delObjectAsync(legacyNetOverride);
     }
-    this.batteryRawValues.delete(vehicle.vin.toLowerCase());
-    this.batterySocValues.delete(vehicle.vin.toLowerCase());
+    for (const field of ["totalBatteryCapacity", "batteryCapacitySource"]) {
+      const existingField = existing.get(field.toLowerCase());
+      if (existingField) {
+        await this.delObjectAsync(`${rootId}.${existingField}`);
+      }
+    }
+    for (const legacyCapacityId of legacySessionCapacityIds) {
+      await this.delObjectAsync(legacyCapacityId);
+    }
+    this.batteryRawValues.delete(key);
+    this.batterySocValues.set(key, null);
+    await this.ensureVehicleEnergyStates(vehicle.vin);
+    await this.writeStateOfCharge(vehicle.vin, null, "unavailable", null);
+    await this.ensureChargingDiagnosticStates(vehicle.vin);
+    if (pendingCommit && !pendingCommit.ack) {
+      await this.handleBatteryCapacityPairCommit(vehicle.vin, pendingCommit);
+    }
     await this.reconcileBatteryCapacity(vehicle.vin);
+  }
+  async persistBatteryCapacityOverrides(vin) {
+    var _a, _b;
+    const ids = this.batteryStateIds.get(vin.toLowerCase());
+    if (!ids) {
+      return;
+    }
+    const gross = (_a = this.batteryGrossCapacityOverrides.get(vin.toLowerCase())) != null ? _a : 0;
+    const net = (_b = this.batteryNetCapacityOverrides.get(vin.toLowerCase())) != null ? _b : 0;
+    await this.setStateAsync(ids.grossOverride, { val: gross, ack: true });
+    await this.setStateAsync(ids.netOverride, { val: net, ack: true });
+  }
+  async setBatteryCapacityOverrideError(vin, message) {
+    const ids = this.batteryStateIds.get(vin.toLowerCase());
+    if (ids) {
+      await this.setStateAsync(ids.overrideError, { val: message, ack: true });
+    }
+  }
+  async handleBatteryCapacityPairCommit(vin, state) {
+    const ids = this.batteryStateIds.get(vin.toLowerCase());
+    if (!ids) {
+      return;
+    }
+    const pair = (0, import_battery_capacity.parseBatteryCapacityOverridesCommit)(state.val);
+    if (!pair) {
+      await this.setBatteryCapacityOverrideError(
+        vin,
+        "Invalid capacity override pair; previous values were kept."
+      );
+      await this.setStateAsync(ids.overridesCommit, { val: state.val, ack: true });
+      return;
+    }
+    this.batteryGrossCapacityOverrides.set(vin.toLowerCase(), pair.gross);
+    this.batteryNetCapacityOverrides.set(vin.toLowerCase(), pair.net);
+    await this.persistBatteryCapacityOverrides(vin);
+    await this.setBatteryCapacityOverrideError(vin, "");
+    await this.setStateAsync(ids.overridesCommit, { val: state.val, ack: true });
+    await this.extendObjectAsync(ids.netOverride, { native: { batteryCapacityMigrationVersion: 1 } });
+    await this.reconcileBatteryCapacity(vin);
   }
   enqueueBatteryWork(vin, work) {
     var _a;
@@ -2160,87 +2388,94 @@ class MgSaic extends utils.Adapter {
     return next;
   }
   async reconcileBatteryCapacity(vin) {
-    var _a, _b, _c, _d, _e, _f, _g;
-    const vehicle = this.vehicles.find((item) => item.vin.toLowerCase() === vin.toLowerCase());
-    const ids = this.batteryStateIds.get(vin.toLowerCase());
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i;
+    const key = vin.toLowerCase();
+    const vehicle = this.vehicles.find((item) => item.vin.toLowerCase() === key);
+    const ids = this.batteryStateIds.get(key);
     if (!vehicle || !ids || this.stopping) {
       return;
     }
-    const raw = this.batteryRawValues.get(vin.toLowerCase());
-    const resolution = (0, import_battery_capacity.resolveBatteryCapacity)(
-      vehicle,
-      (_a = this.batteryCapacityOverrides.get(vin.toLowerCase())) != null ? _a : 0,
-      raw,
-      (_b = this.config) == null ? void 0 : _b.region
-    );
+    const raw = this.batteryRawValues.get(key);
+    const grossOverride = (_a = this.batteryGrossCapacityOverrides.get(key)) != null ? _a : 0;
+    const netOverride = (_b = this.batteryNetCapacityOverrides.get(key)) != null ? _b : 0;
+    const resolution = (0, import_battery_capacity.resolveBatteryCapacities)(vehicle, grossOverride, netOverride, raw, (_c = this.config) == null ? void 0 : _c.region);
+    const conflict = resolution.gross.source === "conflict" || resolution.net.source === "conflict";
     const rawKwh = (0, import_battery_capacity.scaleRawCapacityForDisplay)(raw);
-    const apiCapacity = (0, import_battery_capacity.normalizeRawCapacity)(raw);
-    const hasProfileConflict = resolution.source === "profile" && apiCapacity !== void 0 && apiCapacity !== resolution.capacityKwh && apiCapacity !== ((_c = resolution.profile) == null ? void 0 : _c.usableCapacityKwh) && apiCapacity !== ((_d = resolution.profile) == null ? void 0 : _d.nominalCapacityKwh);
-    const identity = [
-      vehicle.model && `model=${vehicle.model}`,
-      vehicle.modelName && `modelName=${vehicle.modelName}`,
-      vehicle.series && `series=${vehicle.series}`,
-      vehicle.modelYear && `modelYear=${vehicle.modelYear}`,
-      vehicle.bType && `BType=${vehicle.bType}`
-    ].filter((part) => Boolean(part)).join(", ");
+    const profileCandidates = (0, import_battery_profiles.getBatteryProfileCandidates)(vehicle, (_d = this.config) == null ? void 0 : _d.region);
+    const profileSource = resolution.profile ? [
+      resolution.profile.id,
+      resolution.profile.model,
+      resolution.profile.variant,
+      resolution.profile.market,
+      resolution.profile.modelYear,
+      resolution.profile.source,
+      resolution.profile.sourceUrl
+    ].filter((value) => Boolean(value)).join(" \u2014 ") : void 0;
+    const describeSource = (source) => {
+      if (source === "profile" && profileSource) {
+        return `profile: ${profileSource}`;
+      }
+      if (source === "unknown" && profileSource) {
+        return `unresolved profile candidate (not effective): ${profileSource}`;
+      }
+      return source;
+    };
+    const energy = (0, import_battery_capacity.calculateUsableEnergy)(resolution.net.capacityKwh, this.batterySocValues.get(key));
     const logSignature = [
-      resolution.source,
-      (_e = resolution.capacityKwh) != null ? _e : "unknown",
-      (_g = (_f = resolution.profile) == null ? void 0 : _f.id) != null ? _g : "",
-      hasProfileConflict ? "conflict" : "",
-      resolution.source === "unknown" ? identity : ""
+      resolution.gross.source,
+      (_e = resolution.gross.capacityKwh) != null ? _e : "unknown",
+      resolution.net.source,
+      (_f = resolution.net.capacityKwh) != null ? _f : "unknown",
+      (_h = (_g = resolution.profile) == null ? void 0 : _g.id) != null ? _h : ""
     ].join("|");
-    const logKey = vin.toLowerCase();
-    if (this.batteryResolutionLogs.get(logKey) !== logSignature) {
-      this.batteryResolutionLogs.set(logKey, logSignature);
-      if (hasProfileConflict) {
-        this.log.info(
-          `Reported API battery capacity of ${apiCapacity} kWh conflicts with the identified vehicle profile. Using profile capacity of ${resolution.capacityKwh} kWh.`
-        );
-      } else if (resolution.source === "unknown") {
+    if (this.batteryResolutionLogs.get(key) !== logSignature) {
+      this.batteryResolutionLogs.set(key, logSignature);
+      if (conflict) {
         this.log.warn(
-          "Unable to reliably determine battery capacity. Please configure batteryCapacityOverride."
+          "Manual and automatic battery capacity values conflict; effective capacities were withheld."
         );
-        this.log.debug(
-          `Battery capacity profile unmatched. Available vehicle data: ${identity || "none"}; API capacity: ${apiCapacity != null ? apiCapacity : "invalid or unavailable"} kWh.`
-        );
-      } else if (resolution.source === "manual") {
-        this.log.info(`Battery capacity manually configured: ${resolution.capacityKwh} kWh`);
-      } else {
-        this.log.info(
-          `Battery capacity resolved: ${resolution.capacityKwh} kWh (source: ${resolution.source})`
-        );
+      } else if (resolution.gross.source === "unknown" && resolution.net.source === "unknown") {
+        this.log.debug("Battery capacity is unknown; configure gross and/or net capacity for this vehicle.");
       }
     }
-    const energy = (0, import_battery_capacity.calculateUsableEnergy)(
-      resolution.usableCapacityKwh,
-      this.batterySocValues.get(vin.toLowerCase())
-    );
-    await this.setStateAsync(ids.raw, { val: rawKwh, ack: true });
-    await this.setStateAsync(ids.capacity, { val: resolution.capacityKwh, ack: true });
-    if (ids.legacyCapacity) {
-      await this.setStateAsync(ids.legacyCapacity, { val: resolution.capacityKwh, ack: true });
+    if (conflict) {
+      await this.setBatteryCapacityOverrideError(
+        vin,
+        "Manual and automatic battery capacities conflict; adjust one override."
+      );
+    } else if ((_i = await this.getStateAsync(ids.overrideError)) == null ? void 0 : _i.val) {
+      await this.setBatteryCapacityOverrideError(vin, "");
     }
-    await this.setStateAsync(ids.source, { val: resolution.source, ack: true });
+    await this.setStateAsync(ids.raw, { val: rawKwh, ack: true });
+    await this.setStateAsync(ids.gross, { val: resolution.gross.capacityKwh, ack: true });
+    await this.setStateAsync(ids.net, { val: resolution.net.capacityKwh, ack: true });
+    await this.setStateAsync(ids.grossSource, { val: describeSource(resolution.gross.source), ack: true });
+    await this.setStateAsync(ids.netSource, { val: describeSource(resolution.net.source), ack: true });
+    await this.setStateAsync(ids.profileCandidates, { val: JSON.stringify(profileCandidates), ack: true });
     await this.setStateAsync(ids.energy, { val: energy != null ? energy : null, ack: true });
   }
-  async handleBatteryCapacityOverride(vin, state) {
-    var _a;
+  async handleBatteryCapacityOverride(vin, state, kind) {
+    var _a, _b;
     const ids = this.batteryStateIds.get(vin.toLowerCase());
     if (!ids) {
       return;
     }
-    const value = state.val;
-    if (!(value === 0 || (0, import_battery_capacity.validPositiveCapacity)(value))) {
-      await this.setStateAsync(ids.override, {
-        val: (_a = this.batteryCapacityOverrides.get(vin.toLowerCase())) != null ? _a : 0,
-        ack: true
-      });
+    const gross = kind === "gross" ? state.val : (_a = this.batteryGrossCapacityOverrides.get(vin.toLowerCase())) != null ? _a : 0;
+    const net = kind === "net" ? state.val : (_b = this.batteryNetCapacityOverrides.get(vin.toLowerCase())) != null ? _b : 0;
+    if (!(0, import_battery_capacity.validBatteryCapacityOverride)(gross) || !(0, import_battery_capacity.validBatteryCapacityOverride)(net) || !(0, import_battery_capacity.validBatteryCapacityOverrides)(gross, net)) {
+      await this.persistBatteryCapacityOverrides(vin);
+      await this.setBatteryCapacityOverrideError(
+        vin,
+        "Overrides must be finite positive kWh values or exactly 0; net cannot exceed gross when both are manual."
+      );
       this.log.warn("Ignored invalid battery capacity override");
       return;
     }
-    this.batteryCapacityOverrides.set(vin.toLowerCase(), value);
-    await this.setStateAsync(ids.override, { val: value, ack: true });
+    this.batteryGrossCapacityOverrides.set(vin.toLowerCase(), gross);
+    this.batteryNetCapacityOverrides.set(vin.toLowerCase(), net);
+    await this.persistBatteryCapacityOverrides(vin);
+    await this.setBatteryCapacityOverrideError(vin, "");
+    await this.extendObjectAsync(ids.netOverride, { native: { batteryCapacityMigrationVersion: 1 } });
     await this.reconcileBatteryCapacity(vin);
   }
   async ensureVehicleChargingGroups(vin) {

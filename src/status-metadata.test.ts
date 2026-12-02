@@ -8,6 +8,7 @@ import {
 	excludedVehicleStatusFields,
 	getChargingFieldMetadata,
 	getChargingManagementFields,
+	getChargingFieldValue,
 	resolveChargingFieldIds,
 	getChargingStatisticsFields,
 	calculateRealtimePower,
@@ -143,6 +144,10 @@ describe('getVehicleStatusMetadata', () => {
 		expect(normalizeChargingValue('bmsChrgOtptCrntReq', 1234, 'MIS3E')).to.equal(61.7);
 		expect(normalizeChargingValue('bmsChrgOtptCrntReq', 1234, 'EH32')).to.equal(1234);
 		expect(normalizeChargingValue('bmsPackSOCDsp', 831)).to.equal(83.1);
+		expect(normalizeChargingValue('bmsPackSOCDsp', 1023)).to.equal(null);
+		expect(normalizeChargingValue('bmsPackSOCDsp', 0)).to.equal(0);
+		expect(normalizeChargingValue('bmsPackCrnt', -128)).to.equal(null);
+		expect(normalizeChargingValue('bmsPackVol', 65_536)).to.equal(null);
 		expect(normalizeChargingValue('bmsOnBdChrgTrgtSOCDspCmd', 7)).to.equal(100);
 		expect(normalizeChargingValue('bmsOnBdChrgTrgtSOCDspCmd', 5)).to.equal(80);
 		expect(normalizeChargingValue('bmsPackVol', 1707)).to.equal(426.8);
@@ -150,8 +155,14 @@ describe('getVehicleStatusMetadata', () => {
 		expect(normalizeChargingValue('chargingDuration', 3600)).to.equal(60);
 		expect(calculateRealtimePower(19800, 1707)).to.equal(4.27);
 		expect(calculateRealtimePower(19665, 1550)).to.equal(6.49);
-		expect(calculateRealtimePower(undefined, 1707)).to.equal(undefined);
-		expect(calculateRealtimePower(19800, -128)).to.equal(undefined);
+		expect(calculateRealtimePower(19750, 1600)).to.equal(5);
+		expect(calculateRealtimePower(20_000, 1600)).to.equal(0);
+		expect(calculateRealtimePower(19_750, 0)).to.equal(0);
+		expect(calculateRealtimePower(undefined, 1707)).to.equal(null);
+		expect(calculateRealtimePower(19800, -128)).to.equal(null);
+		expect(calculateRealtimePower(19750, 1600, 1)).to.equal(null);
+		expect(calculateRealtimePower(19750, 1600, 0)).to.equal(5);
+		expect(getChargingFieldValue({ BMSPACKCRNT: 19750 }, 'bmsPackCrnt')).to.equal(19750);
 		expect(normalizeChargingValue('lastChargeEndingPower', 725)).to.equal(72.5);
 		expect(normalizeChargingValue('lastChargeEndingPower', 725, 'AS33P')).to.equal(24.17);
 		expect(normalizeChargingValue('powerUsageSinceLastCharge', 725, 'AS33P')).to.equal(24.17);
@@ -164,17 +175,24 @@ describe('getVehicleStatusMetadata', () => {
 		expect(normalizeChargingValue('workingVoltage', 1776)).to.equal(17.76);
 		expect(normalizeChargingValue('chargingGunState', 1)).to.equal(true);
 		expect(normalizeChargingValue('unscaledField', 42)).to.equal(42);
-		expect(normalizeChargingValue('bmsPackSOCDsp', -128)).to.equal(-128);
+		expect(normalizeChargingValue('bmsPackSOCDsp', -128)).to.equal(null);
 	});
 
-	it('includes calculated realtimePower only when no casing variant is present in the response', () => {
+	it('keeps canonical SOC and realtimePower states present without manufacturing zero values', () => {
 		expect(getChargingManagementFields({ bmsPackCrnt: 19800, bmsPackVol: 1707 })).to.deep.equal([
 			['bmsPackCrnt', 19800],
 			['bmsPackVol', 1707],
-			['realtimePower', 0],
+			['bmsPackSOCDsp', undefined],
+			['realtimePower', undefined],
 		]);
-		expect(getChargingManagementFields({ realtimePower: 271 })).to.deep.equal([['realtimePower', 271]]);
-		expect(getChargingManagementFields({ REALTIMEPOWER: 271 })).to.deep.equal([['REALTIMEPOWER', 271]]);
+		expect(getChargingManagementFields({ realtimePower: 271 })).to.deep.equal([
+			['realtimePower', 271],
+			['bmsPackSOCDsp', undefined],
+		]);
+		expect(getChargingManagementFields({ BMSPACKSOCDSP: 860, REALTIMEPOWER: 271 })).to.deep.equal([
+			['BMSPACKSOCDSP', 860],
+			['REALTIMEPOWER', 271],
+		]);
 	});
 
 	it('reuses existing charging field IDs and deduplicates response names case-insensitively', () => {
@@ -458,7 +476,6 @@ describe('getVehicleStatusMetadata', () => {
 			'bmsDsChrgSpRsn',
 			'bmsPTCHeatReqDspCmd',
 			'bmsPTCHeatResp',
-			'bmsPackCrntV',
 			'clstrElecRngToEPT',
 			'chrngAddedElecRngV',
 			'disChrgngRmnngTime',

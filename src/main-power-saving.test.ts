@@ -528,6 +528,102 @@ describe('vehicle polling diagnostic timestamps', () => {
 });
 
 describe('battery capacity state integration', () => {
+	it('leaves invalid requested charging current readings empty and scales valid MIS3E values', async () => {
+		const vin = 'TEST-VIN-1';
+		const { adapter, runtimeStates } = createHarness([vin]);
+		const prototype = Object.getPrototypeOf(adapter) as {
+			createVehicleChargingObjects: PowerSavingAdapterHarness['createVehicleChargingObjects'];
+		};
+		adapter.createVehicleChargingObjects = prototype.createVehicleChargingObjects.bind(adapter);
+		const currentId = `vehicles.${vin}.status.charging.session.bmsChrgOtptCrntReq`;
+
+		await adapter.createVehicleChargingObjects(
+			vin,
+			{
+				chrgMgmtData: { bmsChrgOtptCrntReq: 1023 },
+				rvsChargeStatus: {},
+			},
+			'MIS3E',
+		);
+		expect(runtimeStates.get(currentId)).to.deep.equal({ val: null, ack: true });
+
+		await adapter.createVehicleChargingObjects(
+			vin,
+			{
+				chrgMgmtData: { bmsChrgOtptCrntReq: 1234, bmsChrgOtptCrntReqV: 1 },
+				rvsChargeStatus: {},
+			},
+			'MIS3E',
+		);
+		expect(runtimeStates.get(currentId)).to.deep.equal({ val: null, ack: true });
+
+		await adapter.createVehicleChargingObjects(
+			vin,
+			{
+				chrgMgmtData: { bmsChrgOtptCrntReq: -1 },
+				rvsChargeStatus: {},
+			},
+			'MIS3E',
+		);
+		expect(runtimeStates.get(currentId)).to.deep.equal({ val: null, ack: true });
+
+		await adapter.createVehicleChargingObjects(
+			vin,
+			{
+				chrgMgmtData: { bmsChrgOtptCrntReq: 1234, bmsChrgOtptCrntReqV: 0 },
+				rvsChargeStatus: {},
+			},
+			'MIS3E',
+		);
+		expect(runtimeStates.get(currentId)).to.deep.equal({ val: 61.7, ack: true });
+	});
+
+	it('uses only validated BMS SoC for canonical state and available energy', async () => {
+		const vin = 'TEST-VIN-1';
+		const vehicle: SaicVehicle = { vin, series: 'MZS3E', bType: '1', modelYear: '2025' };
+		const { adapter, runtimeStates } = createHarness([vin]);
+		adapter.vehicles = [vehicle];
+		const prototype = Object.getPrototypeOf(adapter) as {
+			createVehicleChargingObjects: PowerSavingAdapterHarness['createVehicleChargingObjects'];
+		};
+		adapter.createVehicleChargingObjects = prototype.createVehicleChargingObjects.bind(adapter);
+		await adapter.ensureBatteryCapacityStates(vehicle);
+		const chargingId = `vehicles.${vin}.status.charging.session`;
+		const energyId = `vehicles.${vin}.status.energy`;
+		const statsId = `vehicles.${vin}.status.charging.statistics`;
+
+		await adapter.createVehicleChargingObjects(vin, {
+			chrgMgmtData: { bmsPackSOCDsp: 860 },
+			rvsChargeStatus: {},
+		});
+		expect(runtimeStates.get(`${energyId}.stateOfCharge`)).to.deep.equal({ val: 86, ack: true });
+		expect(runtimeStates.get(`${energyId}.stateOfChargeSource`)).to.deep.equal({
+			val: 'bmsPackSOCDsp',
+			ack: true,
+		});
+		expect(runtimeStates.get(`${chargingId}.bmsPackSOCDspRaw`)).to.deep.equal({ val: 860, ack: true });
+		expect(runtimeStates.get(`${statsId}.batteryAvailableEnergy`)).to.deep.equal({ val: 53.41, ack: true });
+
+		await adapter.createVehicleChargingObjects(vin, {
+			chrgMgmtData: { bmsPackSOCDsp: 1023, extendedData1: 860 },
+			rvsChargeStatus: {},
+		});
+		expect(runtimeStates.get(`${energyId}.stateOfCharge`)).to.deep.equal({ val: null, ack: true });
+		expect(runtimeStates.get(`${energyId}.stateOfChargeSource`)).to.deep.equal({
+			val: 'unavailable',
+			ack: true,
+		});
+		expect(runtimeStates.get(`${chargingId}.bmsPackSOCDspRaw`)).to.deep.equal({ val: 1023, ack: true });
+		expect(runtimeStates.get(`${statsId}.batteryAvailableEnergy`)).to.deep.equal({ val: null, ack: true });
+
+		await adapter.createVehicleChargingObjects(vin, {
+			chrgMgmtData: { bmsPackSOCDsp: 0 },
+			rvsChargeStatus: {},
+		});
+		expect(runtimeStates.get(`${energyId}.stateOfCharge`)).to.deep.equal({ val: 0, ack: true });
+		expect(runtimeStates.get(`${statsId}.batteryAvailableEnergy`)).to.deep.equal({ val: 0, ack: true });
+	});
+
 	it('uses the AS33P live range from the existing charging response', async () => {
 		const vin = 'TEST-VIN-1';
 		const vehicle: SaicVehicle = { vin, series: 'AS33P S' };
@@ -553,9 +649,9 @@ describe('battery capacity state integration', () => {
 		expect(calls).to.deep.equal({ cache: 0, charging: 0, live: 0 });
 	});
 
-	it('uses the confirmed EH32MCE S usable capacity for SoC energy', async () => {
+	it('uses evidenced gross and net profile values for SoC energy', async () => {
 		const vin = 'TEST-VIN-1';
-		const vehicle: SaicVehicle = { vin, series: 'EH32MCE S' };
+		const vehicle: SaicVehicle = { vin, series: 'MZS3E', bType: '1', modelYear: '2025' };
 		const { adapter, runtimeStates } = createHarness([vin]);
 		adapter.vehicles = [vehicle];
 		await adapter.ensureBatteryCapacityStates(vehicle);
@@ -565,76 +661,214 @@ describe('battery capacity state integration', () => {
 
 		const state = (id: string): { val: unknown; ack: boolean } | undefined =>
 			runtimeStates.get(`vehicles.${vin}.status.charging.statistics.${id}`);
-		expect(state('totalBatteryCapacity')).to.deep.equal({ val: 64, ack: true });
-		expect(state('batteryCapacitySource')).to.deep.equal({ val: 'profile', ack: true });
-		expect(state('batteryAvailableEnergy')).to.deep.equal({ val: 47.6, ack: true });
+		expect(state('totalBatteryCapacity')).to.equal(undefined);
+		expect(state('batteryCapacityGrossSource')?.val).to.contain('profile:');
+		expect(state('batteryCapacityGross')).to.deep.equal({ val: 64, ack: true });
+		expect(state('batteryCapacityNet')).to.deep.equal({ val: 62.1, ack: true });
+		expect(state('batteryAvailableEnergy')).to.deep.equal({ val: 49.68, ack: true });
 	});
 
-	it('restores a persisted per-vehicle override during startup and restart', async () => {
+	it('migrates the legacy override once and removes duplicate capacity states during startup', async () => {
 		const vin = 'TEST-VIN-1';
-		const overrideId = `vehicles.${vin}.status.charging.statistics.batteryCapacityOverride`;
-		const vehicle: SaicVehicle = { vin, series: 'MZS3E', bType: '0' };
+		const statsId = `vehicles.${vin}.status.charging.statistics`;
+		const legacyOverrideId = `${statsId}.batteryCapacityOverride`;
+		const netOverrideId = `${statsId}.batteryCapacityNetOverride`;
+		const legacyStatsIds = [`${statsId}.totalBatteryCapacity`, `${statsId}.batteryCapacitySource`];
+		const legacySessionCapacityId = `vehicles.${vin}.status.charging.session.totalBatteryCapacity`;
+		const vehicle: SaicVehicle = { vin, series: 'MZS3E', bType: '1', modelYear: '2025' };
 		const first = createHarness([vin]);
 		first.adapter.vehicles[0] = vehicle;
-		first.runtimeStates.set(overrideId, { val: 50, ack: true });
-		const legacyCapacityId = `vehicles.${vin}.status.charging.session.totalBatteryCapacity`;
-		first.runtimeObjects.set(legacyCapacityId, {
+		first.runtimeObjects.set(legacyOverrideId, {
 			type: 'state',
-			common: { type: 'number', role: 'value.energy', read: true, write: false, unit: 'kWh' },
+			common: { type: 'number', role: 'level', read: true, write: true, unit: 'kWh' },
 			native: {},
 		});
-		first.runtimeStates.set(legacyCapacityId, { val: 72.5, ack: true });
+		first.runtimeStates.set(legacyOverrideId, { val: 50, ack: true });
+		for (const legacyId of [...legacyStatsIds, legacySessionCapacityId]) {
+			first.runtimeObjects.set(legacyId, {
+				type: 'state',
+				common: { type: 'number', role: 'value.energy', read: true, write: false, unit: 'kWh' },
+				native: {},
+			});
+			first.runtimeStates.set(legacyId, { val: 72.5, ack: true });
+		}
 
 		await first.adapter.ensureBatteryCapacityStates(vehicle);
 
-		expect(first.runtimeStates.get(overrideId)).to.deep.equal({ val: 50, ack: true });
-		expect(
-			first.runtimeStates.get(`vehicles.${vin}.status.charging.statistics.totalBatteryCapacity`),
-		).to.deep.equal({
-			val: 50,
-			ack: true,
-		});
-		expect(
-			first.runtimeStates.get(`vehicles.${vin}.status.charging.statistics.batteryCapacitySource`),
-		).to.deep.equal({
-			val: 'manual',
-			ack: true,
-		});
-		expect(first.runtimeStates.get(legacyCapacityId)).to.deep.equal({ val: 50, ack: true });
-		expect(first.runtimeObjects.get(overrideId)?.common).to.include({
+		expect(first.runtimeStates.get(netOverrideId)).to.deep.equal({ val: 50, ack: true });
+		expect(first.runtimeObjects.get(netOverrideId)?.native).to.deep.include({ batteryCapacityMigrationVersion: 1 });
+		expect(first.runtimeObjects.get(netOverrideId)?.common).to.include({
 			def: 0,
 			min: 0,
 			unit: 'kWh',
 			write: true,
 		});
+		for (const legacyId of [legacyOverrideId, ...legacyStatsIds, legacySessionCapacityId]) {
+			expect(first.runtimeObjects.has(legacyId), `${legacyId} object`).to.equal(false);
+			expect(first.runtimeStates.has(legacyId), `${legacyId} state`).to.equal(false);
+		}
+		expect(first.runtimeStates.get(`${statsId}.batteryCapacityNet`)).to.deep.equal({ val: 50, ack: true });
 
 		const restarted = createHarness([vin]);
 		restarted.adapter.vehicles[0] = vehicle;
-		restarted.runtimeStates.set(overrideId, first.runtimeStates.get(overrideId)!);
+		restarted.runtimeStates.set(netOverrideId, first.runtimeStates.get(netOverrideId)!);
+		restarted.runtimeObjects.set(netOverrideId, first.runtimeObjects.get(netOverrideId)!);
 		await restarted.adapter.ensureBatteryCapacityStates(vehicle);
 
-		expect(restarted.runtimeStates.get(overrideId)).to.deep.equal({ val: 50, ack: true });
-		expect(
-			restarted.runtimeStates.get(`vehicles.${vin}.status.charging.statistics.totalBatteryCapacity`),
-		).to.deep.equal({
-			val: 50,
-			ack: true,
-		});
+		expect(restarted.runtimeStates.get(netOverrideId)).to.deep.equal({ val: 50, ack: true });
+		expect(restarted.runtimeStates.get(`${statsId}.batteryCapacityNet`)).to.deep.equal({ val: 50, ack: true });
+		expect(restarted.runtimeObjects.has(legacyOverrideId)).to.equal(false);
 	});
 
-	it('recomputes energy locally for each vehicle and does not let polling replace a manual override', async () => {
+	it('preserves a canonical zero override over a positive legacy value', async () => {
+		const vin = 'TEST-VIN-1';
+		const statsId = `vehicles.${vin}.status.charging.statistics`;
+		const legacyOverrideId = `${statsId}.batteryCapacityOverride`;
+		const netOverrideId = `${statsId}.batteryCapacityNetOverride`;
+		const vehicle: SaicVehicle = { vin, series: 'MZS3E', bType: '1', modelYear: '2025' };
+		const { adapter, runtimeObjects, runtimeStates } = createHarness([vin]);
+		adapter.vehicles = [vehicle];
+		runtimeObjects.set(netOverrideId, {
+			type: 'state',
+			common: { type: 'number', role: 'level', read: true, write: true },
+			native: {},
+		});
+		runtimeStates.set(netOverrideId, { val: 0, ack: true });
+		runtimeObjects.set(legacyOverrideId, {
+			type: 'state',
+			common: { type: 'number', role: 'level', read: true, write: true },
+			native: {},
+		});
+		runtimeStates.set(legacyOverrideId, { val: 55, ack: true });
+
+		await adapter.ensureBatteryCapacityStates(vehicle);
+
+		expect(runtimeStates.get(netOverrideId)).to.deep.equal({ val: 0, ack: true });
+		expect(runtimeStates.get(`${statsId}.batteryCapacityNet`)).to.deep.equal({ val: 62.1, ack: true });
+		expect(runtimeObjects.has(legacyOverrideId)).to.equal(false);
+		expect(runtimeStates.has(legacyOverrideId)).to.equal(false);
+	});
+
+	it('does not repeat legacy migration after its marker was written', async () => {
+		const vin = 'TEST-VIN-1';
+		const statsId = `vehicles.${vin}.status.charging.statistics`;
+		const legacyOverrideId = `${statsId}.batteryCapacityOverride`;
+		const netOverrideId = `${statsId}.batteryCapacityNetOverride`;
+		const vehicle: SaicVehicle = { vin, series: 'MZS3E', bType: '1', modelYear: '2025' };
+		const { adapter, runtimeObjects, runtimeStates } = createHarness([vin]);
+		adapter.vehicles = [vehicle];
+		runtimeObjects.set(netOverrideId, {
+			type: 'state',
+			common: { type: 'number', role: 'level', read: true, write: true },
+			native: { batteryCapacityMigrationVersion: 1 },
+		});
+		runtimeStates.set(netOverrideId, { val: -1, ack: true });
+		runtimeObjects.set(legacyOverrideId, {
+			type: 'state',
+			common: { type: 'number', role: 'level', read: true, write: true },
+			native: {},
+		});
+		runtimeStates.set(legacyOverrideId, { val: 55, ack: true });
+
+		await adapter.ensureBatteryCapacityStates(vehicle);
+
+		expect(runtimeStates.get(netOverrideId)).to.deep.equal({ val: 0, ack: true });
+		expect(runtimeStates.get(`${statsId}.batteryCapacityNet`)).to.deep.equal({ val: 62.1, ack: true });
+		expect(runtimeStates.has(legacyOverrideId)).to.equal(false);
+	});
+
+	it('does not recreate legacy capacity datapoints while retaining the raw API diagnostic value', async () => {
+		const vin = 'TEST-VIN-1';
+		const statsId = `vehicles.${vin}.status.charging.statistics`;
+		const sessionId = `vehicles.${vin}.status.charging.session`;
+		const vehicle: SaicVehicle = { vin, series: 'MZS3E', bType: '1', modelYear: '2025' };
+		const { adapter, runtimeObjects, runtimeStates } = createHarness([vin]);
+		adapter.vehicles = [vehicle];
+		const prototype = Object.getPrototypeOf(adapter) as {
+			createVehicleChargingObjects: PowerSavingAdapterHarness['createVehicleChargingObjects'];
+		};
+		adapter.createVehicleChargingObjects = prototype.createVehicleChargingObjects.bind(adapter);
+		await adapter.ensureBatteryCapacityStates(vehicle);
+
+		await adapter.createVehicleChargingObjects(
+			vin,
+			{
+				chrgMgmtData: { totalBatteryCapacity: 640 },
+				rvsChargeStatus: {
+					totalBatteryCapacity: 725,
+					batteryCapacityOverride: 88,
+					batteryCapacitySource: 'api',
+				},
+			},
+			vehicle.series,
+		);
+
+		expect(runtimeStates.get(`${statsId}.totalBatteryCapacityRaw`)).to.deep.equal({ val: 72.5, ack: true });
+		for (const id of [
+			`${statsId}.totalBatteryCapacity`,
+			`${statsId}.batteryCapacitySource`,
+			`${statsId}.batteryCapacityOverride`,
+			`${sessionId}.totalBatteryCapacity`,
+		]) {
+			expect(runtimeObjects.has(id), `${id} object`).to.equal(false);
+			expect(runtimeStates.has(id), `${id} state`).to.equal(false);
+		}
+	});
+
+	it('commits gross and net overrides atomically and preserves the prior pair on invalid input', async () => {
+		const vin = 'TEST-VIN-1';
+		const vehicle: SaicVehicle = { vin, series: 'MZS3E', bType: '1', modelYear: '2025' };
+		const { adapter, calls, runtimeStates } = createHarness([vin]);
+		adapter.vehicles = [vehicle];
+		const statsId = `vehicles.${vin}.status.charging.statistics`;
+		runtimeStates.set(`${statsId}.batteryCapacityGrossOverride`, { val: 64, ack: true });
+		runtimeStates.set(`${statsId}.batteryCapacityNetOverride`, { val: 61, ack: true });
+		await adapter.ensureBatteryCapacityStates(vehicle);
+		adapter.batterySocValues.set(vin.toLowerCase(), 86);
+		const state = (id: string): { val: unknown; ack: boolean } | undefined => runtimeStates.get(`${statsId}.${id}`);
+		const commitId = `${statsId}.batteryCapacityOverridesCommit`;
+
+		adapter.onStateChange(`mg-saic.0.${commitId}`, {
+			val: JSON.stringify({ gross: 51, net: 48 }),
+			ack: false,
+		} as ioBroker.State);
+		await adapter.batteryWork.get(vin.toLowerCase());
+		expect(state('batteryCapacityGrossOverride')).to.deep.equal({ val: 51, ack: true });
+		expect(state('batteryCapacityNetOverride')).to.deep.equal({ val: 48, ack: true });
+		expect(state('batteryCapacityGross')).to.deep.equal({ val: 51, ack: true });
+		expect(state('batteryCapacityNet')).to.deep.equal({ val: 48, ack: true });
+		expect(state('batteryAvailableEnergy')).to.deep.equal({ val: 41.28, ack: true });
+		expect(runtimeStates.get(commitId)).to.deep.equal({
+			val: JSON.stringify({ gross: 51, net: 48 }),
+			ack: true,
+		});
+
+		adapter.onStateChange(`mg-saic.0.${commitId}`, {
+			val: JSON.stringify({ gross: 51, net: 52 }),
+			ack: false,
+		} as ioBroker.State);
+		await adapter.batteryWork.get(vin.toLowerCase());
+		expect(state('batteryCapacityGrossOverride')).to.deep.equal({ val: 51, ack: true });
+		expect(state('batteryCapacityNetOverride')).to.deep.equal({ val: 48, ack: true });
+		expect(state('batteryCapacityOverrideError')?.val).to.contain('Invalid');
+		expect(calls).to.deep.equal({ cache: 0, charging: 0, live: 0 });
+	});
+
+	it('recomputes energy locally and preserves canonical overrides during polling and writes', async () => {
 		const firstVin = 'TEST-VIN-1';
 		const secondVin = 'TEST-VIN-2';
-		const firstVehicle: SaicVehicle = { vin: firstVin, series: 'MZS3E', bType: '0' };
-		const secondVehicle: SaicVehicle = { vin: secondVin, series: 'MZS3E', bType: '1' };
+		const firstVehicle: SaicVehicle = { vin: firstVin, series: 'MZS3E', bType: '1', modelYear: '2025' };
+		const secondVehicle: SaicVehicle = { vin: secondVin, series: 'MZS3E', bType: '0', modelYear: '2025' };
 		const { adapter, calls, runtimeStates } = createHarness([firstVin, secondVin]);
 		adapter.vehicles = [firstVehicle, secondVehicle];
 		const warnings: string[] = [];
 		const infos: string[] = [];
 		adapter.log.warn = message => warnings.push(message);
 		adapter.log.info = message => infos.push(message);
-		const firstOverrideId = `vehicles.${firstVin}.status.charging.statistics.batteryCapacityOverride`;
-		runtimeStates.set(firstOverrideId, { val: 50, ack: true });
+		const statsId = (vin: string): string => `vehicles.${vin}.status.charging.statistics`;
+		const firstNetOverrideId = `${statsId(firstVin)}.batteryCapacityNetOverride`;
+		const legacyOverrideId = `${statsId(firstVin)}.batteryCapacityOverride`;
+		runtimeStates.set(firstNetOverrideId, { val: 50, ack: true });
 		await adapter.ensureBatteryCapacityStates(firstVehicle);
 		await adapter.ensureBatteryCapacityStates(secondVehicle);
 		adapter.batterySocValues.set(firstVin.toLowerCase(), 80);
@@ -645,42 +879,43 @@ describe('battery capacity state integration', () => {
 		await adapter.reconcileBatteryCapacity(secondVin);
 
 		const state = (vin: string, id: string): { val: unknown; ack: boolean } | undefined =>
-			runtimeStates.get(`vehicles.${vin}.status.charging.statistics.${id}`);
-		expect(state(firstVin, 'totalBatteryCapacity')).to.deep.equal({ val: 50, ack: true });
-		expect(state(firstVin, 'batteryCapacitySource')).to.deep.equal({ val: 'manual', ack: true });
+			runtimeStates.get(`${statsId(vin)}.${id}`);
+		expect(state(firstVin, 'batteryCapacityNet')).to.deep.equal({ val: 50, ack: true });
+		expect(state(firstVin, 'batteryCapacityNetSource')?.val).to.equal('manual');
 		expect(state(firstVin, 'batteryAvailableEnergy')).to.deep.equal({ val: 40, ack: true });
-		expect(state(secondVin, 'totalBatteryCapacity')).to.deep.equal({ val: 64, ack: true });
-		expect(state(secondVin, 'batteryCapacitySource')).to.deep.equal({ val: 'profile', ack: true });
-		expect(state(secondVin, 'batteryAvailableEnergy')).to.deep.equal({ val: 49.68, ack: true });
+		expect(state(secondVin, 'batteryCapacityNet')).to.deep.equal({ val: 47.1, ack: true });
+		expect(state(secondVin, 'batteryCapacityGrossSource')?.val).to.contain('profile:');
+		expect(state(secondVin, 'batteryAvailableEnergy')).to.deep.equal({ val: 37.68, ack: true });
 		expect(state(firstVin, 'totalBatteryCapacityRaw')).to.deep.equal({ val: 72.5, ack: true });
 		expect(warnings).to.deep.equal([]);
-		infos.length = 0;
+		expect(infos).to.deep.equal([]);
 		adapter.batteryRawValues.set(secondVin.toLowerCase(), 725);
 		await adapter.reconcileBatteryCapacity(secondVin);
 		await adapter.reconcileBatteryCapacity(secondVin);
-		expect(warnings).to.deep.equal([]);
-		expect(infos).to.deep.equal([
-			'Reported API battery capacity of 72.5 kWh conflicts with the identified vehicle profile. Using profile capacity of 64 kWh.',
-		]);
+		expect(state(secondVin, 'totalBatteryCapacityRaw')).to.deep.equal({ val: 72.5, ack: true });
+		expect(state(secondVin, 'batteryCapacityNet')).to.deep.equal({ val: 47.1, ack: true });
 
-		adapter.onStateChange(`mg-saic.0.${firstOverrideId}`, { val: 0, ack: false } as ioBroker.State);
+		adapter.onStateChange(`mg-saic.0.${firstNetOverrideId}`, { val: 0, ack: false } as ioBroker.State);
 		await adapter.batteryWork.get(firstVin.toLowerCase());
-		expect(state(firstVin, 'batteryCapacityOverride')).to.deep.equal({ val: 0, ack: true });
-		expect(state(firstVin, 'totalBatteryCapacity')).to.deep.equal({ val: 49, ack: true });
-		expect(state(firstVin, 'batteryCapacitySource')).to.deep.equal({ val: 'profile', ack: true });
-		expect(state(firstVin, 'batteryAvailableEnergy')).to.deep.equal({ val: null, ack: true });
+		expect(state(firstVin, 'batteryCapacityNetOverride')).to.deep.equal({ val: 0, ack: true });
+		expect(state(firstVin, 'batteryCapacityNet')).to.deep.equal({ val: 62.1, ack: true });
+		expect(state(firstVin, 'batteryCapacityGrossSource')?.val).to.contain('profile:');
+		expect(state(firstVin, 'batteryAvailableEnergy')).to.deep.equal({ val: 49.68, ack: true });
 
-		adapter.onStateChange(`mg-saic.0.${firstOverrideId}`, { val: 50, ack: false } as ioBroker.State);
+		adapter.onStateChange(`mg-saic.0.${firstNetOverrideId}`, { val: 45, ack: false } as ioBroker.State);
 		await adapter.batteryWork.get(firstVin.toLowerCase());
-		expect(state(firstVin, 'totalBatteryCapacity')).to.deep.equal({ val: 50, ack: true });
-		expect(state(firstVin, 'batteryCapacitySource')).to.deep.equal({ val: 'manual', ack: true });
-		expect(state(firstVin, 'batteryAvailableEnergy')).to.deep.equal({ val: 40, ack: true });
+		expect(state(firstVin, 'batteryCapacityNet')).to.deep.equal({ val: 45, ack: true });
+		expect(state(firstVin, 'batteryCapacityNetSource')?.val).to.equal('manual');
+		expect(state(firstVin, 'batteryAvailableEnergy')).to.deep.equal({ val: 36, ack: true });
 
-		runtimeStates.set(firstOverrideId, { val: -1, ack: false });
-		adapter.onStateChange(`mg-saic.0.${firstOverrideId}`, { val: -1, ack: false } as ioBroker.State);
+		runtimeStates.set(firstNetOverrideId, { val: -1, ack: false });
+		adapter.onStateChange(`mg-saic.0.${firstNetOverrideId}`, { val: -1, ack: false } as ioBroker.State);
 		await adapter.batteryWork.get(firstVin.toLowerCase());
-		expect(state(firstVin, 'batteryCapacityOverride')).to.deep.equal({ val: 50, ack: true });
-		expect(state(firstVin, 'totalBatteryCapacity')).to.deep.equal({ val: 50, ack: true });
+		expect(state(firstVin, 'batteryCapacityNetOverride')).to.deep.equal({ val: 45, ack: true });
+		expect(state(firstVin, 'batteryCapacityNet')).to.deep.equal({ val: 45, ack: true });
+
+		adapter.onStateChange(`mg-saic.0.${legacyOverrideId}`, { val: 55, ack: false } as ioBroker.State);
+		expect(state(firstVin, 'batteryCapacityNetOverride')).to.deep.equal({ val: 45, ack: true });
 		expect(calls).to.deep.equal({ cache: 0, charging: 0, live: 0 });
 	});
 });

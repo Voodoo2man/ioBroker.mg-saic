@@ -270,6 +270,24 @@
 					"xl": 6
 				}
 			}
+		},
+		"battery": {
+			"type": "panel",
+			"label": "Battery capacity",
+			"items": {
+				"_batteryCapacity": {
+					"type": "custom",
+					"i18n": false,
+					"url": "custom/customComponents.js",
+					"name": "MgSaicAdmin/Components/BatteryCapacity",
+					"guiApi": 2,
+					"xs": 12,
+					"sm": 12,
+					"md": 12,
+					"lg": 12,
+					"xl": 12
+				}
+			}
 		}
 	}
 }

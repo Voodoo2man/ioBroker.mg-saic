@@ -23,6 +23,7 @@ __export(status_metadata_exports, {
   excludedChargingStatisticsFields: () => excludedChargingStatisticsFields,
   excludedVehicleStatusFields: () => excludedVehicleStatusFields,
   getChargingFieldMetadata: () => getChargingFieldMetadata,
+  getChargingFieldValue: () => getChargingFieldValue,
   getChargingManagementFields: () => getChargingManagementFields,
   getChargingSettingFeedback: () => getChargingSettingFeedback,
   getChargingStatisticsFields: () => getChargingStatisticsFields,
@@ -41,6 +42,7 @@ __export(status_metadata_exports, {
   shouldDeleteUnavailableStatusValue: () => shouldDeleteUnavailableStatusValue
 });
 module.exports = __toCommonJS(status_metadata_exports);
+var import_state_of_charge = require("./state-of-charge");
 const excludedVehicleStatusFields = [
   "steeringWheelHeatFailureReason",
   "canBusActive",
@@ -61,7 +63,6 @@ const excludedChargingSessionFields = [
   "bmsDsChrgSpRsn",
   "bmsPTCHeatReqDspCmd",
   "bmsPTCHeatResp",
-  "bmsPackCrntV",
   "clstrElecRngToEPT",
   "chrngAddedElecRngV",
   "disChrgngRmnngTime",
@@ -997,6 +998,7 @@ const chargingBooleanFields = /* @__PURE__ */ new Set([
   "chargingGunState"
 ]);
 const chargingFieldMetadata = {
+  bmsPackCrntV: { type: "number", role: "value" },
   bmsPackSOCDsp: { type: "number", role: "value.battery", unit: "%", factor: 0.1, precision: 1 },
   bmsPackCrnt: { type: "number", role: "value.current", unit: "A", factor: -0.05, offset: 1e3, precision: 2 },
   bmsPackVol: { type: "number", role: "value.voltage", unit: "V", factor: 0.25, precision: 1 },
@@ -1047,6 +1049,10 @@ function resolveChargingFieldName(key) {
   var _a;
   return (_a = canonicalChargingFieldNames.get(key.toLowerCase())) != null ? _a : key;
 }
+function getChargingFieldValue(fields, key) {
+  var _a;
+  return (_a = Object.entries(fields).find(([field]) => field.toLowerCase() === key.toLowerCase())) == null ? void 0 : _a[1];
+}
 function getChargingFieldMetadata(key, series) {
   var _a, _b;
   const canonicalKey = resolveChargingFieldName(key);
@@ -1068,12 +1074,26 @@ function getChargingFieldMetadata(key, series) {
   }
   return (_b = chargingFieldMetadata[canonicalKey]) != null ? _b : { type: "number", role: "value" };
 }
-function normalizeChargingValue(key, value, series) {
+function normalizeChargingValue(key, value, series, validityFlag) {
   var _a;
   const canonicalKey = resolveChargingFieldName(key);
   const metadata = getChargingFieldMetadata(canonicalKey, series);
+  if (canonicalKey === "bmsChrgOtptCrntReq") {
+    const rawValue = typeof value === "number" ? value : Number(value);
+    if (!Number.isFinite(rawValue) || typeof value === "string" && value.trim() === "" || rawValue < 0 || rawValue === 1023 || validityFlag !== void 0 && Number(validityFlag) !== 0) {
+      return null;
+    }
+  }
   if (metadata.type === "boolean") {
     return value === 1 || value === "1";
+  }
+  if (canonicalKey === "bmsPackSOCDsp") {
+    return (0, import_state_of_charge.resolveStateOfCharge)(value).stateOfCharge;
+  }
+  if (canonicalKey === "bmsPackCrnt" || canonicalKey === "bmsPackVol") {
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 65535) {
+      return null;
+    }
   }
   if (canonicalKey === "bmsOnBdChrgTrgtSOCDspCmd" && typeof value === "number") {
     return value >= 1 && value <= 7 ? (value + 3) * 10 : value;
@@ -1084,9 +1104,9 @@ function normalizeChargingValue(key, value, series) {
   const normalized = value * metadata.factor + ((_a = metadata.offset) != null ? _a : 0);
   return metadata.precision === void 0 ? normalized : Number(normalized.toFixed(metadata.precision));
 }
-function calculateRealtimePower(rawCurrent, rawVoltage) {
-  if (typeof rawCurrent !== "number" || !Number.isFinite(rawCurrent) || rawCurrent === -128 || typeof rawVoltage !== "number" || !Number.isFinite(rawVoltage) || rawVoltage === -128) {
-    return void 0;
+function calculateRealtimePower(rawCurrent, rawVoltage, currentValidityFlag) {
+  if (typeof rawCurrent !== "number" || !Number.isFinite(rawCurrent) || rawCurrent < 0 || rawCurrent > 65535 || typeof rawVoltage !== "number" || !Number.isFinite(rawVoltage) || rawVoltage < 0 || rawVoltage > 65535 || currentValidityFlag === 1 || currentValidityFlag === "1") {
+    return null;
   }
   const currentAmps = rawCurrent * -0.05 + 1e3;
   const voltageVolts = rawVoltage * 0.25;
@@ -1094,8 +1114,11 @@ function calculateRealtimePower(rawCurrent, rawVoltage) {
 }
 function getChargingManagementFields(fields) {
   const entries = Object.entries(fields);
+  if (!entries.some(([field]) => field.toLowerCase() === "bmspacksocdsp")) {
+    entries.push(["bmsPackSOCDsp", void 0]);
+  }
   if (!entries.some(([field]) => field.toLowerCase() === "realtimepower")) {
-    entries.push(["realtimePower", 0]);
+    entries.push(["realtimePower", void 0]);
   }
   return entries;
 }
@@ -1201,6 +1224,7 @@ function resolveOdometerValue(liveValue, cachedValue) {
   excludedChargingStatisticsFields,
   excludedVehicleStatusFields,
   getChargingFieldMetadata,
+  getChargingFieldValue,
   getChargingManagementFields,
   getChargingSettingFeedback,
   getChargingStatisticsFields,
