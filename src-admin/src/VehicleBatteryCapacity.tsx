@@ -17,14 +17,6 @@ import { ConfigGeneric, type ConfigGenericProps, type ConfigGenericState } from 
 import { I18n } from '@iobroker/gui-components';
 
 type AdminState = { val: unknown; ack?: boolean } | null;
-type AdminObject = { _id?: string; common?: { name?: unknown } };
-type AdminSocket = {
-	getObjectViewSystem: (type: 'state', start?: string, end?: string) => Promise<Record<string, AdminObject>>;
-	getObject: (id: string) => Promise<AdminObject | null>;
-	getState: (id: string) => Promise<AdminState>;
-	setState: (id: string, state: { val: string; ack: false }) => Promise<unknown>;
-};
-type ComponentContext = { socket: AdminSocket; instance: number; adapterName: string };
 type CapacityInfo = { value: unknown; source: unknown };
 type CapacityProfileCandidate = {
 	id: string;
@@ -729,8 +721,8 @@ export default class VehicleBatteryCapacity extends ConfigGeneric<ConfigGenericP
 	}
 
 	/** Return the Admin connection and selected instance supplied by JSON Config. */
-	private get adminContext(): ComponentContext {
-		return this.props.oContext as unknown as ComponentContext;
+	private get adminContext(): ConfigGenericProps['oContext'] {
+		return this.props.oContext;
 	}
 
 	/**
