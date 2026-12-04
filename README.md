@@ -78,7 +78,7 @@ For the Admin preview, the owner-confirmed `EH32MCE S` MY22–25 MG4 profile is 
 
 `bmsChrgOtptCrntReq` is the requested charging output current, not a measured pack current. Following community-observed handling rather than a formal SAIC specification, its `1023` sentinel, negative values, and readings marked invalid by a nonzero `bmsChrgOtptCrntReqV` flag are stored as `null`; valid values are converted only for profiles with a verified model-specific factor.
 
-For other model-specific readings, `AH4EM L` battery voltage uses the measured correction `reported voltage × 0.82 + 4.85` documented by the Home Assistant integration; it does not apply to `AH4EM S`. For `AS33P`, the displayed electric range uses `imcuVehElecRng` from the charging data already retrieved by the adapter, rather than the unreliable `fuelRangeElec` reading. The last valid IMCU range is retained if a later response omits it; until the first valid IMCU value arrives after startup, no range estimate is published for that model. These corrections add no API requests.
+`vehicles.<vehicleId>.status.energy.batteryVoltage` is created when vehicle status is first processed and remains available if a status response omits the measurement. In that case it is reported as `null`; available readings are normalized to volts. For other model-specific readings, `AH4EM L` battery voltage uses the measured correction `reported voltage × 0.82 + 4.85` documented by the Home Assistant integration; it does not apply to `AH4EM S`. For `AS33P`, the displayed electric range uses `imcuVehElecRng` from the charging data already retrieved by the adapter, rather than the unreliable `fuelRangeElec` reading. The last valid IMCU range is retained if a later response omits it; until the first valid IMCU value arrives after startup, no range estimate is published for that model. These corrections add no API requests.
 
 #### Reporting an incorrect or unsupported vehicle
 
@@ -161,6 +161,8 @@ The adapter is published on npm and available from ioBroker's Stable adapter rep
 
 ### **WORK IN PROGRESS**
 
+- (Voodoo2man) Kept the battery-voltage state available as `null` when the API omitted its measurement.
+- (Voodoo2man) Renamed the realtime battery power label to identify current DC charging power across supported languages.
 - (Voodoo2man) Kept invalid requested charging output current readings empty instead of reporting SAIC sentinel values.
 - (Voodoo2man) Added validated SoC and battery-pack DC reporting, per-vehicle gross/net capacity settings, and responsive Admin profile selection with a normal capacity-save flow.
 - (Voodoo2man) Removed the legacy `batteryCapacityOverride`, `totalBatteryCapacity`, and `batteryCapacitySource` states; migrated eligible net overrides to `batteryCapacityNetOverride`, so scripts must use the canonical capacity IDs.

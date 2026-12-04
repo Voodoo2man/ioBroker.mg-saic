@@ -2081,6 +2081,7 @@ class MgSaic extends utils.Adapter {
 		status: SaicVehicleStatus,
 		channel = 'status',
 		channelName = 'currentStatus',
+		options: { includeBatteryVoltageWhenMissing?: boolean } = {},
 	): Promise<void> {
 		if (this.stopping) {
 			return;
@@ -2106,7 +2107,14 @@ class MgSaic extends utils.Adapter {
 			await this.delObjectAsync(stateId);
 		}
 
-		const values: Record<string, number | undefined> = { ...status.basicVehicleStatus };
+		const values: Record<string, number | null | undefined> = { ...status.basicVehicleStatus };
+		const batteryVoltageField = Object.keys(values).find(field => field.toLowerCase() === 'batteryvoltage');
+		if (channel === 'status' && options.includeBatteryVoltageWhenMissing !== false) {
+			const field = batteryVoltageField ?? 'batteryVoltage';
+			if (values[field] === undefined) {
+				values[field] = null;
+			}
+		}
 		if (status.statusTime !== undefined) {
 			values.statusTime = status.statusTime;
 		}
@@ -2147,7 +2155,8 @@ class MgSaic extends utils.Adapter {
 				}
 				continue;
 			}
-			const normalizedApiValue = normalizeVehicleStatusValue(fieldName, value, vehicleSeries);
+			const normalizedApiValue =
+				value === null ? null : normalizeVehicleStatusValue(fieldName, value, vehicleSeries);
 			const normalizedValue =
 				channel === 'status' && fieldName.toLowerCase() === 'fuelrangeelec'
 					? resolveElectricRange(
@@ -2204,7 +2213,7 @@ class MgSaic extends utils.Adapter {
 					: fieldName === 'frontRightSeatHeatLevel'
 						? 'passengerSeatHeatLevel'
 						: undefined;
-			if (seatSetting && Number.isInteger(value) && value >= 0 && value <= 3) {
+			if (seatSetting && typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 3) {
 				const settingId = this.vehicleCommandStatePath(vin, seatSetting);
 				const settingState = await this.getStateAsync(settingId);
 				if (!settingState || settingState.ack) {
@@ -2244,9 +2253,15 @@ class MgSaic extends utils.Adapter {
 				typeof imcuRange === 'number' ? imcuRange : undefined,
 			);
 			if (resolvedElectricRange !== undefined) {
-				await this.createVehicleStatusObjects(vin, {
-					basicVehicleStatus: { fuelRangeElec: Math.round(resolvedElectricRange * 10) },
-				});
+				await this.createVehicleStatusObjects(
+					vin,
+					{
+						basicVehicleStatus: { fuelRangeElec: Math.round(resolvedElectricRange * 10) },
+					},
+					'status',
+					'currentStatus',
+					{ includeBatteryVoltageWhenMissing: false },
+				);
 			}
 			await this.reconcileBatteryCapacity(vin);
 		});

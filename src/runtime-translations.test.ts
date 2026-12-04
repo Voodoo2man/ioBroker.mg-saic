@@ -241,4 +241,20 @@ describe('runtime command translations', () => {
 	it('rejects missing translation keys instead of showing an unrelated label', () => {
 		expect(() => getRuntimeName('unknownCommand')).to.throw('Missing runtime translation: unknownCommand');
 	});
+
+	it('labels realtimePower as current DC battery charging power in every supported language', () => {
+		expect(getChargingFieldName('realtimePower')).to.deep.equal({
+			en: 'Current charging power (battery, DC)',
+			de: 'Aktuelle Ladeleistung (Batterie, DC)',
+			ru: 'Текущая мощность зарядки (аккумулятор, постоянный ток)',
+			pt: 'Potência de carregamento atual (bateria, CC)',
+			nl: 'Actueel laadvermogen (accu, DC)',
+			fr: 'Puissance de recharge actuelle (batterie, CC)',
+			it: 'Potenza di ricarica attuale (batteria, CC)',
+			es: 'Potencia de carga actual (batería, CC)',
+			pl: 'Aktualna moc ładowania (akumulator, DC)',
+			uk: 'Поточна потужність заряджання (акумулятор, постійний струм)',
+			'zh-cn': '当前充电功率（电池，直流）',
+		});
+	});
 });

@@ -2395,17 +2395,17 @@ const chargingFieldNames = {
     "zh-cn": "\u81EA\u4E0A\u6B21\u5145\u7535\u4EE5\u6765\u7684\u80FD\u8017"
   },
   realtimePower: {
-    en: "Battery pack power (DC)",
-    de: "Batteriepack-Leistung (DC)",
-    ru: "\u041C\u043E\u0449\u043D\u043E\u0441\u0442\u044C \u0430\u043A\u043A\u0443\u043C\u0443\u043B\u044F\u0442\u043E\u0440\u043D\u043E\u0439 \u0431\u0430\u0442\u0430\u0440\u0435\u0438 (\u043F\u043E\u0441\u0442\u043E\u044F\u043D\u043D\u044B\u0439 \u0442\u043E\u043A)",
-    pt: "Pot\xEAncia do conjunto da bateria (CC)",
-    nl: "Accupakketvermogen (DC)",
-    fr: "Puissance du pack batterie (CC)",
-    it: "Potenza del pacco batteria (CC)",
-    es: "Potencia del paquete de bater\xEDas (CC)",
-    pl: "Moc zestawu akumulator\xF3w (DC)",
-    uk: "\u041F\u043E\u0442\u0443\u0436\u043D\u0456\u0441\u0442\u044C \u0430\u043A\u0443\u043C\u0443\u043B\u044F\u0442\u043E\u0440\u043D\u043E\u0457 \u0431\u0430\u0442\u0430\u0440\u0435\u0457 (\u043F\u043E\u0441\u0442\u0456\u0439\u043D\u0438\u0439 \u0441\u0442\u0440\u0443\u043C)",
-    "zh-cn": "\u7535\u6C60\u7EC4\u529F\u7387\uFF08\u76F4\u6D41\uFF09"
+    en: "Current charging power (battery, DC)",
+    de: "Aktuelle Ladeleistung (Batterie, DC)",
+    ru: "\u0422\u0435\u043A\u0443\u0449\u0430\u044F \u043C\u043E\u0449\u043D\u043E\u0441\u0442\u044C \u0437\u0430\u0440\u044F\u0434\u043A\u0438 (\u0430\u043A\u043A\u0443\u043C\u0443\u043B\u044F\u0442\u043E\u0440, \u043F\u043E\u0441\u0442\u043E\u044F\u043D\u043D\u044B\u0439 \u0442\u043E\u043A)",
+    pt: "Pot\xEAncia de carregamento atual (bateria, CC)",
+    nl: "Actueel laadvermogen (accu, DC)",
+    fr: "Puissance de recharge actuelle (batterie, CC)",
+    it: "Potenza di ricarica attuale (batteria, CC)",
+    es: "Potencia de carga actual (bater\xEDa, CC)",
+    pl: "Aktualna moc \u0142adowania (akumulator, DC)",
+    uk: "\u041F\u043E\u0442\u043E\u0447\u043D\u0430 \u043F\u043E\u0442\u0443\u0436\u043D\u0456\u0441\u0442\u044C \u0437\u0430\u0440\u044F\u0434\u0436\u0430\u043D\u043D\u044F (\u0430\u043A\u0443\u043C\u0443\u043B\u044F\u0442\u043E\u0440, \u043F\u043E\u0441\u0442\u0456\u0439\u043D\u0438\u0439 \u0441\u0442\u0440\u0443\u043C)",
+    "zh-cn": "\u5F53\u524D\u5145\u7535\u529F\u7387\uFF08\u7535\u6C60\uFF0C\u76F4\u6D41\uFF09"
   },
   startTime: {
     en: "Charge start time",

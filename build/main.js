@@ -1813,7 +1813,7 @@ class MgSaic extends utils.Adapter {
     this.vehicleStatusFieldIds.set(channelId, fieldIds);
     return fieldIds;
   }
-  async createVehicleStatusObjects(vin, status, channel = "status", channelName = "currentStatus") {
+  async createVehicleStatusObjects(vin, status, channel = "status", channelName = "currentStatus", options = {}) {
     var _a;
     if (this.stopping) {
       return;
@@ -1839,6 +1839,13 @@ class MgSaic extends utils.Adapter {
       await this.delObjectAsync(stateId);
     }
     const values = { ...status.basicVehicleStatus };
+    const batteryVoltageField = Object.keys(values).find((field) => field.toLowerCase() === "batteryvoltage");
+    if (channel === "status" && options.includeBatteryVoltageWhenMissing !== false) {
+      const field = batteryVoltageField != null ? batteryVoltageField : "batteryVoltage";
+      if (values[field] === void 0) {
+        values[field] = null;
+      }
+    }
     if (status.statusTime !== void 0) {
       values.statusTime = status.statusTime;
     }
@@ -1874,7 +1881,7 @@ class MgSaic extends utils.Adapter {
         }
         continue;
       }
-      const normalizedApiValue = (0, import_status_metadata.normalizeVehicleStatusValue)(fieldName, value, vehicleSeries);
+      const normalizedApiValue = value === null ? null : (0, import_status_metadata.normalizeVehicleStatusValue)(fieldName, value, vehicleSeries);
       const normalizedValue = channel === "status" && fieldName.toLowerCase() === "fuelrangeelec" ? (0, import_status_metadata.resolveElectricRange)(
         vehicleSeries,
         typeof normalizedApiValue === "number" ? normalizedApiValue : void 0,
@@ -1923,7 +1930,7 @@ class MgSaic extends utils.Adapter {
         return;
       }
       const seatSetting = fieldName === "frontLeftSeatHeatLevel" ? "driverSeatHeatLevel" : fieldName === "frontRightSeatHeatLevel" ? "passengerSeatHeatLevel" : void 0;
-      if (seatSetting && Number.isInteger(value) && value >= 0 && value <= 3) {
+      if (seatSetting && typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 3) {
         const settingId = this.vehicleCommandStatePath(vin, seatSetting);
         const settingState = await this.getStateAsync(settingId);
         if (!settingState || settingState.ack) {
@@ -1955,9 +1962,15 @@ class MgSaic extends utils.Adapter {
         typeof imcuRange === "number" ? imcuRange : void 0
       );
       if (resolvedElectricRange !== void 0) {
-        await this.createVehicleStatusObjects(vin, {
-          basicVehicleStatus: { fuelRangeElec: Math.round(resolvedElectricRange * 10) }
-        });
+        await this.createVehicleStatusObjects(
+          vin,
+          {
+            basicVehicleStatus: { fuelRangeElec: Math.round(resolvedElectricRange * 10) }
+          },
+          "status",
+          "currentStatus",
+          { includeBatteryVoltageWhenMissing: false }
+        );
       }
       await this.reconcileBatteryCapacity(vin);
     });

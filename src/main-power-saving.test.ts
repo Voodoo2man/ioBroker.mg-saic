@@ -75,12 +75,14 @@ interface PowerSavingAdapterHarness {
 	pollingOverrides: Record<string, unknown>;
 	runtimeLanguage: string;
 	vehicles: SaicVehicle[];
+	vehicleObjectIds: Map<string, string>;
 	manualRefreshPending: boolean;
 	pollingGeneration: number;
 	pendingCommandRefreshVins: Set<string>;
 	pollingCoordinator: PowerSavingPollingCoordinator;
 	restorePollingCounters: () => Promise<void>;
 	updateVehiclePollingDiagnostics: (...args: unknown[]) => Promise<void>;
+	createVehicleStatusObjects: (...args: unknown[]) => Promise<void>;
 	createCanonicalVehicleStatusObjects: (...args: unknown[]) => Promise<void>;
 	createVehicleChargingObjects: (...args: unknown[]) => Promise<void>;
 	ensureBatteryCapacityStates: (vehicle: SaicVehicle) => Promise<void>;
@@ -528,6 +530,52 @@ describe('vehicle polling diagnostic timestamps', () => {
 });
 
 describe('battery capacity state integration', () => {
+	it('creates battery voltage as null when omitted and normalizes it in the correct vehicle namespace', async () => {
+		const vin = 'TEST-VIN-1';
+		const vehicleObjectId = 'CANONICAL-TEST-VEHICLE';
+		const { adapter, runtimeObjects, runtimeStates } = createHarness([vin]);
+		adapter.vehicles = [{ vin, series: 'AS33P S' }];
+		adapter.vehicleObjectIds.set(vin.toLowerCase(), vehicleObjectId);
+		const prototype = Object.getPrototypeOf(adapter) as {
+			createVehicleStatusObjects: PowerSavingAdapterHarness['createVehicleStatusObjects'];
+			createVehicleChargingObjects: PowerSavingAdapterHarness['createVehicleChargingObjects'];
+		};
+		adapter.createVehicleStatusObjects = prototype.createVehicleStatusObjects.bind(adapter);
+		adapter.createVehicleChargingObjects = prototype.createVehicleChargingObjects.bind(adapter);
+		const batteryVoltageId = `vehicles.${vehicleObjectId}.status.energy.batteryVoltage`;
+
+		await adapter.createVehicleStatusObjects(vin, { basicVehicleStatus: {} });
+
+		expect(runtimeObjects.has(batteryVoltageId)).to.equal(true);
+		expect(runtimeStates.get(batteryVoltageId)).to.deep.equal({ val: null, ack: true });
+		expect(runtimeStates.has(`vehicles.${vin}.status.energy.batteryVoltage`)).to.equal(false);
+
+		await adapter.createVehicleStatusObjects(vin, { basicVehicleStatus: { BATTERYVOLTAGE: 142 } });
+
+		expect(runtimeStates.get(batteryVoltageId)).to.deep.equal({ val: 14.2, ack: true });
+
+		await adapter.createVehicleStatusObjects(vin, { basicVehicleStatus: {} });
+
+		expect(runtimeStates.get(batteryVoltageId)).to.deep.equal({ val: null, ack: true });
+
+		await adapter.createVehicleStatusObjects(vin, { basicVehicleStatus: { batteryVoltage: 142 } });
+
+		await adapter.createVehicleChargingObjects(
+			vin,
+			{ chrgMgmtData: { imcuVehElecRng: 321 }, rvsChargeStatus: {} },
+			'AS33P S',
+		);
+
+		expect(runtimeStates.get(batteryVoltageId)).to.deep.equal({ val: 14.2, ack: true });
+		expect(runtimeStates.get(`vehicles.${vehicleObjectId}.status.energy.fuelRangeElec`)).to.deep.equal({
+			val: 321,
+			ack: true,
+		});
+		expect([...runtimeStates.keys()].filter(id => id.endsWith('.batteryVoltage'))).to.deep.equal([
+			batteryVoltageId,
+		]);
+	});
+
 	it('leaves invalid requested charging current readings empty and scales valid MIS3E values', async () => {
 		const vin = 'TEST-VIN-1';
 		const { adapter, runtimeStates } = createHarness([vin]);
