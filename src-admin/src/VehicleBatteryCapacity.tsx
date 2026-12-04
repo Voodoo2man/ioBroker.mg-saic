@@ -718,6 +718,7 @@ export default class VehicleBatteryCapacity extends ConfigGeneric<ConfigGenericP
 		if (this.pollTimer) {
 			clearInterval(this.pollTimer);
 		}
+		super.componentWillUnmount();
 	}
 
 	/** Return the Admin connection and selected instance supplied by JSON Config. */

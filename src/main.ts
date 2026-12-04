@@ -2297,10 +2297,26 @@ class MgSaic extends utils.Adapter {
 		for (const { source, id } of chargingGroups) {
 			const groupId = `${rootId}.${id}`;
 			const excludedFields = id === 'session' ? excludedChargingSessionFields : excludedChargingStatisticsFields;
-			const fields =
+			let fields =
 				source === 'chrgMgmtData'
 					? getChargingManagementFields(charging.chrgMgmtData)
 					: getChargingStatisticsFields(charging[source]);
+			const currentValidity = getChargingFieldValue(charging.chrgMgmtData, 'bmsPackCrntV');
+			if (
+				source === 'chrgMgmtData' &&
+				getChargingFieldValue(charging.chrgMgmtData, 'bmsPackCrnt') === undefined &&
+				(currentValidity === 1 || currentValidity === '1')
+			) {
+				fields = fields.filter(([field]) => field.toLowerCase() !== 'bmspackcrnt');
+				for (const field of existingFieldIds.get(id) ?? []) {
+					if (this.stopping) {
+						return;
+					}
+					if (field.toLowerCase() === 'bmspackcrnt') {
+						await this.setStateAsync(`${groupId}.${field}`, { val: null, ack: true });
+					}
+				}
+			}
 			for (const field of excludedFields) {
 				await this.delObjectAsync(`${groupId}.${field}`);
 			}
@@ -2357,7 +2373,9 @@ class MgSaic extends utils.Adapter {
 										series,
 										canonicalField === 'bmsChrgOtptCrntReq'
 											? getChargingFieldValue(charging.chrgMgmtData, 'bmsChrgOtptCrntReqV')
-											: undefined,
+											: canonicalField === 'bmsPackCrnt'
+												? getChargingFieldValue(charging.chrgMgmtData, 'bmsPackCrntV')
+												: undefined,
 									);
 				if (normalizedValue === undefined && canonicalField !== 'batteryAvailableEnergy') {
 					await this.delObjectAsync(stateId);
@@ -2500,6 +2518,21 @@ class MgSaic extends utils.Adapter {
 		await this.enqueueBatteryWork(vin, async () => {
 			this.batterySocValues.set(vin.toLowerCase(), null);
 			await this.writeStateOfCharge(vin, null, 'unavailable', null);
+			const prefix = `vehicles.${this.getVehicleObjectId(vin)}.status.charging.session.`;
+			const fullPrefix = `${this.namespace}.${prefix}`;
+			const objects = await this.getObjectListAsync({ startkey: fullPrefix, endkey: `${fullPrefix}\u9999` });
+			for (const row of objects.rows) {
+				if (this.stopping) {
+					return;
+				}
+				if (
+					row.value.type === 'state' &&
+					row.id.startsWith(fullPrefix) &&
+					row.id.slice(fullPrefix.length).toLowerCase() === 'bmspacksocdsp'
+				) {
+					await this.setStateAsync(`${prefix}${row.id.slice(fullPrefix.length)}`, { val: null, ack: true });
+				}
+			}
 			await this.reconcileBatteryCapacity(vin);
 		});
 	}

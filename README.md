@@ -161,10 +161,8 @@ The adapter is published on npm and available from ioBroker's Stable adapter rep
 
 ### **WORK IN PROGRESS**
 
-- (Voodoo2man) Kept the battery-voltage state available as `null` when the API omitted its measurement.
-- (Voodoo2man) Renamed the realtime battery power label to identify current DC charging power across supported languages.
-- (Voodoo2man) Kept invalid requested charging output current readings empty instead of reporting SAIC sentinel values.
-- (Voodoo2man) Added validated SoC and battery-pack DC reporting, per-vehicle gross/net capacity settings, and responsive Admin profile selection with a normal capacity-save flow.
+- (Voodoo2man) Added validated SoC and battery-pack DC reporting, clarified the realtime DC charging power label, and kept missing voltage and invalid charging current readings empty.
+- (Voodoo2man) Added per-vehicle gross/net capacity settings and responsive Admin profile selection with a normal capacity-save flow.
 - (Voodoo2man) Removed the legacy `batteryCapacityOverride`, `totalBatteryCapacity`, and `batteryCapacitySource` states; migrated eligible net overrides to `batteryCapacityNetOverride`, so scripts must use the canonical capacity IDs.
 
 ### 0.5.0 (2026-12-01)

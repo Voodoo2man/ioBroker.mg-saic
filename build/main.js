@@ -1976,7 +1976,7 @@ class MgSaic extends utils.Adapter {
     });
   }
   async writeVehicleChargingObjects(vin, charging, series) {
-    var _a, _b;
+    var _a, _b, _c;
     await this.ensureVehicleChargingGroups(vin);
     await this.ensureChargingDiagnosticStates(vin);
     const rootId = `vehicles.${this.getVehicleObjectId(vin)}.status.charging`;
@@ -2002,14 +2002,26 @@ class MgSaic extends utils.Adapter {
     for (const { source, id } of chargingGroups) {
       const groupId = `${rootId}.${id}`;
       const excludedFields = id === "session" ? import_status_metadata.excludedChargingSessionFields : import_status_metadata.excludedChargingStatisticsFields;
-      const fields = source === "chrgMgmtData" ? (0, import_status_metadata.getChargingManagementFields)(charging.chrgMgmtData) : (0, import_status_metadata.getChargingStatisticsFields)(charging[source]);
+      let fields = source === "chrgMgmtData" ? (0, import_status_metadata.getChargingManagementFields)(charging.chrgMgmtData) : (0, import_status_metadata.getChargingStatisticsFields)(charging[source]);
+      const currentValidity = (0, import_status_metadata.getChargingFieldValue)(charging.chrgMgmtData, "bmsPackCrntV");
+      if (source === "chrgMgmtData" && (0, import_status_metadata.getChargingFieldValue)(charging.chrgMgmtData, "bmsPackCrnt") === void 0 && (currentValidity === 1 || currentValidity === "1")) {
+        fields = fields.filter(([field]) => field.toLowerCase() !== "bmspackcrnt");
+        for (const field of (_b = existingFieldIds.get(id)) != null ? _b : []) {
+          if (this.stopping) {
+            return;
+          }
+          if (field.toLowerCase() === "bmspackcrnt") {
+            await this.setStateAsync(`${groupId}.${field}`, { val: null, ack: true });
+          }
+        }
+      }
       for (const field of excludedFields) {
         await this.delObjectAsync(`${groupId}.${field}`);
       }
       const valuesByField = new Map(fields);
       const resolvedFieldIds = (0, import_status_metadata.resolveChargingFieldIds)(
         fields.map(([field]) => field),
-        (_b = existingFieldIds.get(id)) != null ? _b : []
+        (_c = existingFieldIds.get(id)) != null ? _c : []
       );
       for (const [responseField, field] of resolvedFieldIds) {
         if (this.stopping) {
@@ -2043,7 +2055,7 @@ class MgSaic extends utils.Adapter {
           canonicalField,
           value,
           series,
-          canonicalField === "bmsChrgOtptCrntReq" ? (0, import_status_metadata.getChargingFieldValue)(charging.chrgMgmtData, "bmsChrgOtptCrntReqV") : void 0
+          canonicalField === "bmsChrgOtptCrntReq" ? (0, import_status_metadata.getChargingFieldValue)(charging.chrgMgmtData, "bmsChrgOtptCrntReqV") : canonicalField === "bmsPackCrnt" ? (0, import_status_metadata.getChargingFieldValue)(charging.chrgMgmtData, "bmsPackCrntV") : void 0
         );
         if (normalizedValue === void 0 && canonicalField !== "batteryAvailableEnergy") {
           await this.delObjectAsync(stateId);
@@ -2163,6 +2175,17 @@ class MgSaic extends utils.Adapter {
     await this.enqueueBatteryWork(vin, async () => {
       this.batterySocValues.set(vin.toLowerCase(), null);
       await this.writeStateOfCharge(vin, null, "unavailable", null);
+      const prefix = `vehicles.${this.getVehicleObjectId(vin)}.status.charging.session.`;
+      const fullPrefix = `${this.namespace}.${prefix}`;
+      const objects = await this.getObjectListAsync({ startkey: fullPrefix, endkey: `${fullPrefix}\u9999` });
+      for (const row of objects.rows) {
+        if (this.stopping) {
+          return;
+        }
+        if (row.value.type === "state" && row.id.startsWith(fullPrefix) && row.id.slice(fullPrefix.length).toLowerCase() === "bmspacksocdsp") {
+          await this.setStateAsync(`${prefix}${row.id.slice(fullPrefix.length)}`, { val: null, ack: true });
+        }
+      }
       await this.reconcileBatteryCapacity(vin);
     });
   }

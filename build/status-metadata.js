@@ -1091,7 +1091,7 @@ function normalizeChargingValue(key, value, series, validityFlag) {
     return (0, import_state_of_charge.resolveStateOfCharge)(value).stateOfCharge;
   }
   if (canonicalKey === "bmsPackCrnt" || canonicalKey === "bmsPackVol") {
-    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 65535) {
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 65535 || canonicalKey === "bmsPackCrnt" && (validityFlag === 1 || validityFlag === "1")) {
       return null;
     }
   }

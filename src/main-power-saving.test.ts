@@ -86,6 +86,7 @@ interface PowerSavingAdapterHarness {
 	createCanonicalVehicleStatusObjects: (...args: unknown[]) => Promise<void>;
 	createVehicleChargingObjects: (...args: unknown[]) => Promise<void>;
 	ensureBatteryCapacityStates: (vehicle: SaicVehicle) => Promise<void>;
+	markStateOfChargeUnavailable: (vin: string) => Promise<void>;
 	handleBatteryCapacityOverride: (vin: string, state: ioBroker.State) => Promise<void>;
 	onStateChange: (id: string, state: ioBroker.State | null | undefined) => void;
 	reconcileBatteryCapacity: (vin: string) => Promise<void>;
@@ -670,6 +671,61 @@ describe('battery capacity state integration', () => {
 		});
 		expect(runtimeStates.get(`${energyId}.stateOfCharge`)).to.deep.equal({ val: 0, ack: true });
 		expect(runtimeStates.get(`${statsId}.batteryAvailableEnergy`)).to.deep.equal({ val: 0, ack: true });
+	});
+
+	it('clears an existing case-preserved session SoC on charging failure without creating one', async () => {
+		const vin = 'TEST-VIN-1';
+		const { adapter, runtimeObjects, runtimeStates } = createHarness([vin]);
+		const id = `vehicles.${vin}.status.charging.session.BMSPACKSOCDSP`;
+		runtimeObjects.set(id, { type: 'state' });
+		runtimeStates.set(id, { val: 86, ack: true });
+		await adapter.markStateOfChargeUnavailable(vin);
+		expect(runtimeStates.get(id)).to.deep.equal({ val: null, ack: true });
+		runtimeObjects.delete(id);
+		runtimeStates.delete(id);
+		await adapter.markStateOfChargeUnavailable(vin);
+		expect(runtimeStates.has(id)).to.equal(false);
+		expect(runtimeStates.has(`vehicles.${vin}.status.charging.session.bmsPackSOCDsp`)).to.equal(false);
+	});
+
+	it('keeps invalid pack current raw while clearing normalized current and power', async () => {
+		const vin = 'TEST-VIN-1';
+		const { adapter, runtimeStates } = createHarness([vin]);
+		const prototype = Object.getPrototypeOf(adapter) as {
+			createVehicleChargingObjects: PowerSavingAdapterHarness['createVehicleChargingObjects'];
+		};
+		adapter.createVehicleChargingObjects = prototype.createVehicleChargingObjects.bind(adapter);
+		const id = `vehicles.${vin}.status.charging.session`;
+		await adapter.createVehicleChargingObjects(vin, {
+			chrgMgmtData: { bmsPackCrnt: 19800, bmsPackVol: 1707, bmsPackCrntV: 1 },
+			rvsChargeStatus: {},
+		});
+		expect(runtimeStates.get(`${id}.bmsPackCrnt`)).to.deep.equal({ val: null, ack: true });
+		expect(runtimeStates.get(`${id}.realtimePower`)).to.deep.equal({ val: null, ack: true });
+		expect(runtimeStates.get(`${id}.bmsPackCrntRaw`)).to.deep.equal({ val: 19800, ack: true });
+		const casePreserved = createHarness([vin]);
+		casePreserved.adapter.createVehicleChargingObjects = prototype.createVehicleChargingObjects.bind(
+			casePreserved.adapter,
+		);
+		await casePreserved.adapter.createVehicleChargingObjects(vin, {
+			chrgMgmtData: { BMSPACKCRNT: 19800, bmsPackVol: 1707 },
+			rvsChargeStatus: {},
+		});
+		expect(casePreserved.runtimeStates.get(`${id}.BMSPACKCRNT`)).to.deep.equal({ val: 10, ack: true });
+		await casePreserved.adapter.createVehicleChargingObjects(vin, {
+			chrgMgmtData: { bmsPackCrntV: 1 },
+			rvsChargeStatus: {},
+		});
+		expect(casePreserved.runtimeStates.get(`${id}.BMSPACKCRNT`)).to.deep.equal({ val: null, ack: true });
+		expect(casePreserved.runtimeStates.has(`${id}.bmsPackCrnt`)).to.equal(false);
+		expect(casePreserved.runtimeStates.get(`${id}.bmsPackCrntRaw`)).to.deep.equal({ val: null, ack: true });
+		const fresh = createHarness([vin]);
+		fresh.adapter.createVehicleChargingObjects = prototype.createVehicleChargingObjects.bind(fresh.adapter);
+		await fresh.adapter.createVehicleChargingObjects(vin, {
+			chrgMgmtData: { bmsPackCrntV: 1 },
+			rvsChargeStatus: {},
+		});
+		expect(fresh.runtimeStates.has(`${id}.bmsPackCrnt`)).to.equal(false);
 	});
 
 	it('uses the AS33P live range from the existing charging response', async () => {

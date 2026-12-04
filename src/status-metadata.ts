@@ -1188,7 +1188,13 @@ export function normalizeChargingValue(
 		return resolveStateOfCharge(value).stateOfCharge;
 	}
 	if (canonicalKey === 'bmsPackCrnt' || canonicalKey === 'bmsPackVol') {
-		if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 65_535) {
+		if (
+			typeof value !== 'number' ||
+			!Number.isFinite(value) ||
+			value < 0 ||
+			value > 65_535 ||
+			(canonicalKey === 'bmsPackCrnt' && (validityFlag === 1 || validityFlag === '1'))
+		) {
 			return null;
 		}
 	}
