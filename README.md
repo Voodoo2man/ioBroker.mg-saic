@@ -82,7 +82,7 @@ For the Admin preview, the owner-confirmed `EH32MCE S` MY22–25 MG4 profile is 
 
 #### Reporting an incorrect or unsupported vehicle
 
-Please [open a GitHub issue](https://github.com/Voodoo2man/ioBroker.mg-saic/issues/new), email [Voodoo2man@outlook.de](mailto:Voodoo2man@outlook.de), or send me a direct message through the [ioBroker forum](https://forum.iobroker.net). Include the exact `series` value (`vehicles.<vehicleId>.series`), model/model year, market and battery variant if known, the verified gross/net capacity and its source, and anonymized raw charging values if reporting a live-signal problem. Do not include your VIN, account details, or login credentials.
+Please [open a GitHub issue](https://github.com/Voodoo2man/ioBroker.mg-saic/issues/new), email [Voodoo2man@outlook.de](mailto:Voodoo2man@outlook.de), or send me a direct message through the [ioBroker forum](https://forum.iobroker.net). You are welcome to share the exact `series` state value (`vehicles.<vehicleId>.series`) and the verified gross and net battery capacities in kWh so they can be added as a vehicle profile to the adapter. Please also include the model/model year, market and battery variant if known, and the capacity source. If reporting a live-signal problem, include anonymized raw charging values. Do not include your VIN, account details, or login credentials.
 
 ## Polling modes
 
