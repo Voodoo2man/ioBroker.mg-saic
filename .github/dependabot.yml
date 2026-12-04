@@ -24,6 +24,25 @@ updates:
       - 'Voodoo2man'
     versioning-strategy: 'increase'
 
+  - package-ecosystem: 'npm'
+    directory: '/src-admin'
+    schedule:
+      interval: 'cron'
+      cronjob: '17 4 * * *'
+      timezone: 'Europe/Berlin'
+    open-pull-requests-limit: 15
+    cooldown:
+      default-days: 7
+      include:
+        - '@iobroker/adapter-core'
+    ignore:
+      - dependency-name: '@types/node'
+        update-types:
+          - 'version-update:semver-major'
+    assignees:
+      - 'Voodoo2man'
+    versioning-strategy: 'increase'
+
   - package-ecosystem: 'github-actions'
     directory: '/'
     schedule:
