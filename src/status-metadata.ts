@@ -1,4 +1,7 @@
 /** ioBroker metadata for one vehicle status value. */
+import { resolveStateOfCharge } from './state-of-charge';
+
+/** Metadata for the ioBroker state created from a vehicle status value. */
 export interface VehicleStatusMetadata {
 	/** State value type. */
 	type: 'number' | 'boolean';
@@ -62,7 +65,6 @@ export const excludedChargingSessionFields = [
 	'bmsDsChrgSpRsn',
 	'bmsPTCHeatReqDspCmd',
 	'bmsPTCHeatResp',
-	'bmsPackCrntV',
 	'clstrElecRngToEPT',
 	'chrngAddedElecRngV',
 	'disChrgngRmnngTime',
@@ -1053,6 +1055,7 @@ const chargingBooleanFields = new Set([
 ]);
 
 const chargingFieldMetadata: Record<string, ChargingFieldMetadata> = {
+	bmsPackCrntV: { type: 'number', role: 'value' },
 	bmsPackSOCDsp: { type: 'number', role: 'value.battery', unit: '%', factor: 0.1, precision: 1 },
 	bmsPackCrnt: { type: 'number', role: 'value.current', unit: 'A', factor: -0.05, offset: 1000, precision: 2 },
 	bmsPackVol: { type: 'number', role: 'value.voltage', unit: 'V', factor: 0.25, precision: 1 },
@@ -1111,6 +1114,19 @@ export function resolveChargingFieldName(key: string): string {
 }
 
 /**
+ * Read a raw charging value without depending on the API's field-name casing.
+ *
+ * @param fields Raw fields from one SAIC charging response section.
+ * @param key Canonical field name to find.
+ */
+export function getChargingFieldValue(
+	fields: Record<string, number | string | undefined>,
+	key: string,
+): number | string | undefined {
+	return Object.entries(fields).find(([field]) => field.toLowerCase() === key.toLowerCase())?.[1];
+}
+
+/**
  * Return known semantics and engineering units for a raw charging field.
  *
  * @param key SAIC charging field name.
@@ -1143,16 +1159,44 @@ export function getChargingFieldMetadata(key: string, series?: string): Charging
  * @param key SAIC charging field name.
  * @param value Raw field value.
  * @param series SAIC vehicle series, when known.
+ * @param validityFlag SAIC field-validity flag, when available.
  */
 export function normalizeChargingValue(
 	key: string,
 	value: number | string,
 	series?: string,
-): number | string | boolean {
+	validityFlag?: number | string,
+): number | string | boolean | null {
 	const canonicalKey = resolveChargingFieldName(key);
 	const metadata = getChargingFieldMetadata(canonicalKey, series);
+	if (canonicalKey === 'bmsChrgOtptCrntReq') {
+		const rawValue = typeof value === 'number' ? value : Number(value);
+		if (
+			!Number.isFinite(rawValue) ||
+			(typeof value === 'string' && value.trim() === '') ||
+			rawValue < 0 ||
+			rawValue === 1023 ||
+			(validityFlag !== undefined && Number(validityFlag) !== 0)
+		) {
+			return null;
+		}
+	}
 	if (metadata.type === 'boolean') {
 		return value === 1 || value === '1';
+	}
+	if (canonicalKey === 'bmsPackSOCDsp') {
+		return resolveStateOfCharge(value).stateOfCharge;
+	}
+	if (canonicalKey === 'bmsPackCrnt' || canonicalKey === 'bmsPackVol') {
+		if (
+			typeof value !== 'number' ||
+			!Number.isFinite(value) ||
+			value < 0 ||
+			value > 65_535 ||
+			(canonicalKey === 'bmsPackCrnt' && (validityFlag === 1 || validityFlag === '1'))
+		) {
+			return null;
+		}
 	}
 	if (canonicalKey === 'bmsOnBdChrgTrgtSOCDspCmd' && typeof value === 'number') {
 		return value >= 1 && value <= 7 ? (value + 3) * 10 : value;
@@ -1169,20 +1213,26 @@ export function normalizeChargingValue(
  *
  * @param rawCurrent Raw bmsPackCrnt value.
  * @param rawVoltage Raw bmsPackVol value.
+ * @param currentValidityFlag Optional SAIC flag indicating whether the current is valid.
  */
 export function calculateRealtimePower(
 	rawCurrent: number | string | undefined,
 	rawVoltage: number | string | undefined,
-): number | undefined {
+	currentValidityFlag?: number | string,
+): number | null {
 	if (
 		typeof rawCurrent !== 'number' ||
 		!Number.isFinite(rawCurrent) ||
-		rawCurrent === -128 ||
+		rawCurrent < 0 ||
+		rawCurrent > 65_535 ||
 		typeof rawVoltage !== 'number' ||
 		!Number.isFinite(rawVoltage) ||
-		rawVoltage === -128
+		rawVoltage < 0 ||
+		rawVoltage > 65_535 ||
+		currentValidityFlag === 1 ||
+		currentValidityFlag === '1'
 	) {
-		return undefined;
+		return null;
 	}
 	const currentAmps = rawCurrent * -0.05 + 1000;
 	const voltageVolts = rawVoltage * 0.25;
@@ -1198,8 +1248,11 @@ export function getChargingManagementFields(
 	fields: Record<string, number | string | undefined>,
 ): [string, number | string | undefined][] {
 	const entries = Object.entries(fields);
+	if (!entries.some(([field]) => field.toLowerCase() === 'bmspacksocdsp')) {
+		entries.push(['bmsPackSOCDsp', undefined]);
+	}
 	if (!entries.some(([field]) => field.toLowerCase() === 'realtimepower')) {
-		entries.push(['realtimePower', 0]);
+		entries.push(['realtimePower', undefined]);
 	}
 	return entries;
 }
