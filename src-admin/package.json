@@ -9,7 +9,7 @@
   "devDependencies": {
     "@iobroker/gui-components": "^10.0.5",
     "@iobroker/json-config": "^10.1.27",
-    "@module-federation/runtime": "^2.9.6",
+    "@module-federation/runtime": "^2.9.7",
     "@module-federation/vite": "^1.25.3",
     "@mui/material": "^9.2.0",
     "@types/react": "^19.2.17",
