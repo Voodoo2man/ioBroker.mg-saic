@@ -1,4 +1,8 @@
 # Changelog archive
+## 0.1.4 (2026-11-11)
+
+- (Voodoo2man) Corrected command-response validation, status values, charging-field handling, vehicle ID reuse, and cloud polling intervals; removed the non-informative vehicle name state.
+
 ## 0.1.3 (2026-11-08)
 
 - (Voodoo2man) Retry startup initialization after temporary cloud login and vehicle-list outages with bounded backoff, prevent false setting writes from triggering remote setting actions, and add the missing region labels in the Admin UI.
