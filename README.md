@@ -161,6 +161,7 @@ The adapter is published on npm and available from ioBroker's Stable adapter rep
 
 ### **WORK IN PROGRESS**
 
+- (Voodoo2man) Updated and rebuilt Admin dependencies.
 - (Voodoo2man) Added validated SoC and battery-pack DC reporting, clarified the realtime DC charging power label, and kept missing voltage and invalid charging current readings empty.
 - (Voodoo2man) Added per-vehicle gross/net capacity settings and responsive Admin profile selection with a normal capacity-save flow.
 - (Voodoo2man) Removed the legacy `batteryCapacityOverride`, `totalBatteryCapacity`, and `batteryCapacitySource` states; migrated eligible net overrides to `batteryCapacityNetOverride`, so scripts must use the canonical capacity IDs.
