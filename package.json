@@ -74,5 +74,46 @@
   "bugs": {
     "url": "https://github.com/Voodoo2man/ioBroker.mg-saic/issues"
   },
-  "readmeFilename": "README.md"
+  "readmeFilename": "README.md",
+  "overrides": {
+    "dom-compare-temp": {
+      "xmldom": "npm:@xmldom/xmldom@0.9.12"
+    },
+    "@iobroker/dev-server": {
+      "@iobroker/testing": {
+        "mocha": {
+          "serialize-javascript": "7.1.5",
+          "diff": "8.0.3",
+          "glob": "14.0.7",
+          "minimatch": "11.0.10"
+        },
+        "@alcalzone/esbuild-register": {
+          "esbuild": "0.25.12"
+        }
+      }
+    },
+    "engine.io-client": {
+      "ws": "8.23.1"
+    },
+    "jsdom": {
+      "tough-cookie": "5.1.2",
+      "request": "npm:@cypress/request@4.0.1"
+    },
+    "bs-html-injector": {
+      "request": "npm:@cypress/request@4.0.1"
+    },
+    "rimraf@5.0.10": {
+      "glob": "14.0.7"
+    },
+    "mocha@12.0.3": {
+      "glob": "14.0.7",
+      "minimatch": "11.0.10"
+    },
+    "nodemon": {
+      "minimatch": "11.0.10"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch": "11.0.10"
+    }
+  }
 }
