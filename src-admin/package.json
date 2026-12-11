@@ -7,7 +7,7 @@
     "build": "tsc --noEmit && vite build"
   },
   "devDependencies": {
-    "@iobroker/gui-components": "^10.4.11",
+    "@iobroker/gui-components": "^10.4.13",
     "@iobroker/json-config": "^10.1.27",
     "@module-federation/runtime": "^2.9.7",
     "@module-federation/vite": "^1.26.0",
