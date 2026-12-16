@@ -10,7 +10,7 @@
     "@iobroker/gui-components": "^10.4.15",
     "@iobroker/json-config": "^10.1.27",
     "@module-federation/runtime": "^2.9.7",
-    "@module-federation/vite": "^1.26.0",
+    "@module-federation/vite": "^1.26.1",
     "@mui/material": "^9.2.0",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.2.3",
