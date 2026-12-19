@@ -145,6 +145,9 @@
     "mode": "daemon",
     "type": "vehicle",
     "compact": true,
+    "supportedMessages": {
+      "health": true
+    },
     "connectionType": "cloud",
     "dataSource": "poll",
     "adminUI": {
