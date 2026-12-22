@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import { createHash } from 'node:crypto';
+import { SaicLoginRejectedError } from './login-health';
 import {
 	isVehicleStatusNotOlder,
 	isVehicleStatusTimestampValid,
@@ -103,6 +104,7 @@ describe('SaicApiClient login', () => {
 			await client.login(options);
 			expect.fail('Expected HTTP failure to be rejected');
 		} catch (error) {
+			expect(error).not.to.be.instanceOf(SaicLoginRejectedError);
 			expect((error as Error).message).to.equal('SAIC login failed with HTTP status 401');
 		}
 	});
@@ -117,6 +119,8 @@ describe('SaicApiClient login', () => {
 			await client.login(options);
 			expect.fail('Expected login rejection');
 		} catch (error) {
+			expect(error).to.be.instanceOf(SaicLoginRejectedError);
+			expect((error as SaicLoginRejectedError).code).to.equal(1001);
 			expect((error as Error).message).to.equal('SAIC login was rejected with code 1001');
 			expect((error as Error).message).not.to.contain(cloudMessage);
 		}

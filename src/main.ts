@@ -24,6 +24,7 @@ import {
 	type AccountLoginCredential,
 } from './credentials';
 import { calculateInitializationRetryDelayMs } from './initialization-retry';
+import { LoginHealth } from './login-health';
 import {
 	SaicApiClient,
 	SaicHttpError,
@@ -289,6 +290,7 @@ class MgSaic extends utils.Adapter {
 		);
 		this.on('ready', this.onReady.bind(this));
 		this.on('stateChange', this.onStateChange.bind(this));
+		this.on('message', this.onMessage.bind(this));
 		this.on('unload', this.onUnload.bind(this));
 	}
 
@@ -297,6 +299,7 @@ class MgSaic extends utils.Adapter {
 	private initializationRetryCount = 0;
 	private initializationRetryTimer?: ioBroker.Timeout;
 	private readonly refreshPollQueue = new RefreshPollQueue();
+	private readonly loginHealth = new LoginHealth();
 	private stopping = false;
 	private unloadCallbackCalled = false;
 	private readonly abortController = new AbortController();
@@ -962,6 +965,7 @@ class MgSaic extends utils.Adapter {
 		if (!this.client || !this.loginOptions || this.stopping) {
 			throw new Error('Adapter is stopping or not initialized');
 		}
+		const attempt = this.loginHealth.begin();
 		try {
 			const credentialId = (this.config as unknown as MgSaicConfig).credentialId?.trim();
 			if (!credentialId) {
@@ -977,17 +981,30 @@ class MgSaic extends utils.Adapter {
 			if (this.stopping) {
 				return;
 			}
+			this.loginHealth.finish(attempt, Date.now());
 			this.accessToken = login.accessToken;
 			this.accessTokenExpiresAt = Date.now() + login.expiresIn * 1000;
 			await this.setState('info.connection', true, true);
 		} catch (error) {
 			if (!this.stopping) {
+				this.loginHealth.finish(attempt, Date.now(), error);
 				this.accessTokenExpiresAt = 0; // Retry authentication on the next poll; do not discard the token needed to enter polling.
 				await this.setState('info.connection', false, true).catch(() =>
 					this.log.warn('Could not update connection status after authentication failed.'),
 				);
 			}
 			throw error;
+		}
+	}
+
+	private onMessage(message: ioBroker.Message): void {
+		if (message?.command === 'getHealth' && message.callback) {
+			this.sendTo(
+				message.from,
+				message.command,
+				this.stopping ? [] : this.loginHealth.findings(),
+				message.callback,
+			);
 		}
 	}
 

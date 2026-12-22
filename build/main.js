@@ -30,6 +30,7 @@ var import_power_saving_polling = require("./power-saving-polling");
 var import_vehicle_polling_policy = require("./vehicle-polling-policy");
 var import_credentials = require("./credentials");
 var import_initialization_retry = require("./initialization-retry");
+var import_login_health = require("./login-health");
 var import_saic_client = require("./saic-client");
 var import_regions = require("./regions");
 var import_refresh_command = require("./refresh-command");
@@ -195,6 +196,7 @@ class MgSaic extends utils.Adapter {
     );
     this.on("ready", this.onReady.bind(this));
     this.on("stateChange", this.onStateChange.bind(this));
+    this.on("message", this.onMessage.bind(this));
     this.on("unload", this.onUnload.bind(this));
   }
   pollTimer;
@@ -202,6 +204,7 @@ class MgSaic extends utils.Adapter {
   initializationRetryCount = 0;
   initializationRetryTimer;
   refreshPollQueue = new import_refresh_poll_queue.RefreshPollQueue();
+  loginHealth = new import_login_health.LoginHealth();
   stopping = false;
   unloadCallbackCalled = false;
   abortController = new AbortController();
@@ -787,6 +790,7 @@ class MgSaic extends utils.Adapter {
     if (!this.client || !this.loginOptions || this.stopping) {
       throw new Error("Adapter is stopping or not initialized");
     }
+    const attempt = this.loginHealth.begin();
     try {
       const credentialId = this.config.credentialId?.trim();
       if (!credentialId) {
@@ -802,17 +806,29 @@ class MgSaic extends utils.Adapter {
       if (this.stopping) {
         return;
       }
+      this.loginHealth.finish(attempt, Date.now());
       this.accessToken = login.accessToken;
       this.accessTokenExpiresAt = Date.now() + login.expiresIn * 1e3;
       await this.setState("info.connection", true, true);
     } catch (error) {
       if (!this.stopping) {
+        this.loginHealth.finish(attempt, Date.now(), error);
         this.accessTokenExpiresAt = 0;
         await this.setState("info.connection", false, true).catch(
           () => this.log.warn("Could not update connection status after authentication failed.")
         );
       }
       throw error;
+    }
+  }
+  onMessage(message) {
+    if (message?.command === "getHealth" && message.callback) {
+      this.sendTo(
+        message.from,
+        message.command,
+        this.stopping ? [] : this.loginHealth.findings(),
+        message.callback
+      );
     }
   }
   triggerRefresh(manual = false) {

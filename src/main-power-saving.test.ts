@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire, Module } from 'node:module';
 import { expect } from 'chai';
+import { LoginHealth, SaicLoginRejectedError } from './login-health';
 import { normalizeConfig, type NormalizedMgSaicConfig, type PollingMode } from './config';
 import type { PowerSavingPollingCoordinator, PowerSavingPollingSettings } from './power-saving-polling';
 import {
@@ -733,6 +734,7 @@ describe('battery capacity state integration', () => {
 		const updates: unknown[][] = [];
 		Object.assign(adapter, {
 			config: { credentialId: 'test' },
+			loginHealth: new LoginHealth(),
 			resolveCentralCredential: () => Promise.reject(new Error('credential unavailable')),
 			setState: (...args: unknown[]) => {
 				updates.push(args);
@@ -748,6 +750,26 @@ describe('battery capacity state integration', () => {
 		expect(rejected).to.equal(true);
 		expect(adapter.accessTokenExpiresAt).to.equal(0);
 		expect(updates).to.deep.equal([['info.connection', false, true]]);
+	});
+
+	it('returns health findings using the current login state without authenticating', () => {
+		const { adapter } = createHarness([]);
+		const loginHealth = new LoginHealth();
+		const rejection = new SaicLoginRejectedError(15033);
+		loginHealth.finish(loginHealth.begin(), 0, rejection);
+		loginHealth.finish(loginHealth.begin(), 60_000, rejection);
+		const responses: unknown[] = [];
+		Object.assign(adapter, {
+			loginHealth,
+			sendTo: (_from: string, _command: string, result: unknown) => responses.push(result),
+		});
+		const target = adapter as unknown as { onMessage: (message: ioBroker.Message) => void; stopping: boolean };
+		const message = { from: 'system.adapter.admin.0', command: 'getHealth', callback: {} } as ioBroker.Message;
+		target.onMessage(message);
+		expect(responses[0]).to.deep.equal(loginHealth.findings());
+		loginHealth.finish(loginHealth.begin(), 61_000);
+		target.onMessage(message);
+		expect(responses[1]).to.deep.equal([]);
 	});
 
 	it('uses cached MG4 SoC from the existing standard mileage fallback without extra requests', async () => {

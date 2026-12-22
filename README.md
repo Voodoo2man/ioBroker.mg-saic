@@ -147,6 +147,12 @@ Each `vehicles.<vehicleId>.polling` channel reports `vehicleState`, `stateSource
 
 For diagnostics, check the effective mode and each vehicle's `vehicleState`, `lastLiveReason`, `lastSkipReason`, request counters, and `dataAge`. No independently verified charging-status mapping is available, so charging is not inferred as a separate activity state. Share only anonymized logs; never post credentials, VINs, location data, or account details. Activity mappings and charging behavior can vary by model and region; the adapter does not claim that its status classification proves the physical vehicle state.
 
+## Admin System Health
+
+With a compatible ioBroker Admin, the adapter reports `loginRejected` when the iSmart login is explicitly rejected with the same SAIC response code at least twice, with at least one minute between the first and confirming replies. Check whether the iSmart app can sign in, then verify the region, login method, and selected credential in the adapter settings. This does not by itself mean the password is wrong. A successful login clears the finding. A single failure, a network outage or an HTTP error does not create this finding.
+
+Admin reads the result of the adapter’s existing login attempts. The `getHealth` request does not trigger a cloud login, and the report contains no account details or raw provider response. On older Admin versions, the adapter works as before.
+
 ## Installation
 
 The adapter is published on npm and available from ioBroker's Stable adapter repository.
@@ -159,6 +165,8 @@ The adapter is published on npm and available from ioBroker's Stable adapter rep
 
 ## Changelog
 ### **WORK IN PROGRESS**
+
+- (Voodoo2man) Reported repeated iSmart login rejection in ioBroker Admin System Health.
 
 - (Voodoo2man) Added a validated EU MG4 state-of-charge fallback and retained the last known reading with a stale indicator.
 - (Voodoo2man) Corrected connection and pending-setting error handling and prevented overlapping capacity-editor refreshes and misleading save confirmations.

@@ -32,6 +32,7 @@ module.exports = __toCommonJS(saic_client_exports);
 var import_node_crypto = require("node:crypto");
 var import_node_timers = require("node:timers");
 var import_saic_crypto = require("./saic-crypto");
+var import_login_health = require("./login-health");
 var import_status_metadata = require("./status-metadata");
 const EVENT_POLL_INTERVAL_MS = 1e4;
 function getClimateTemperatureRange(series) {
@@ -260,7 +261,8 @@ class SaicApiClient {
       throw new Error("SAIC login returned an invalid response");
     }
     if (Number(envelope.code) !== 0) {
-      throw new Error(`SAIC login was rejected with code ${formatSaicResponseCode(envelope.code)}`);
+      const code = Number(formatSaicResponseCode(envelope.code));
+      throw new import_login_health.SaicLoginRejectedError(Number.isSafeInteger(code) ? code : void 0);
     }
     const accessToken = envelope.data?.access_token;
     const expiresIn = envelope.data?.expires_in;
