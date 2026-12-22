@@ -6,6 +6,7 @@ import {
 	encryptSaicRequestBody,
 	sha1PasswordDigest,
 } from './saic-crypto';
+import { SaicLoginRejectedError } from './login-health';
 import { resolveChargingFieldName, resolveVehicleStatusFieldName } from './status-metadata';
 
 const EVENT_POLL_INTERVAL_MS = 10_000;
@@ -484,7 +485,8 @@ export class SaicApiClient {
 		}
 
 		if (Number(envelope.code) !== 0) {
-			throw new Error(`SAIC login was rejected with code ${formatSaicResponseCode(envelope.code)}`);
+			const code = Number(formatSaicResponseCode(envelope.code));
+			throw new SaicLoginRejectedError(Number.isSafeInteger(code) ? code : undefined);
 		}
 
 		const accessToken = envelope.data?.access_token;
