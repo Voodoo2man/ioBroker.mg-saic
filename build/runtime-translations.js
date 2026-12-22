@@ -2290,6 +2290,19 @@ const chargingFieldNames = {
     uk: "\u0414\u0436\u0435\u0440\u0435\u043B\u043E \u0440\u0456\u0432\u043D\u044F \u0437\u0430\u0440\u044F\u0434\u0443",
     "zh-cn": "\u7535\u91CF\u72B6\u6001\u6765\u6E90"
   },
+  stateOfChargeStale: {
+    en: "State of charge is stale",
+    de: "Ladezustand ist veraltet",
+    ru: "\u0423\u0440\u043E\u0432\u0435\u043D\u044C \u0437\u0430\u0440\u044F\u0434\u0430 \u0443\u0441\u0442\u0430\u0440\u0435\u043B",
+    pt: "Estado de carga desatualizado",
+    nl: "Laadtoestand is verouderd",
+    fr: "Niveau de charge obsol\xE8te",
+    it: "Stato di carica non aggiornato",
+    es: "Estado de carga desactualizado",
+    pl: "Nieaktualny poziom na\u0142adowania",
+    uk: "\u0420\u0456\u0432\u0435\u043D\u044C \u0437\u0430\u0440\u044F\u0434\u0443 \u0437\u0430\u0441\u0442\u0430\u0440\u0456\u0432",
+    "zh-cn": "\u7535\u91CF\u72B6\u6001\u5DF2\u8FC7\u671F"
+  },
   stateOfChargeUpdatedAt: {
     en: "State-of-charge update time",
     de: "Zeitpunkt der Ladezustandsaktualisierung",
@@ -2633,9 +2646,8 @@ const pollingModeNameKeys = {
   powerSavingLevel5: "modeLevel5"
 };
 function getPollingModeStates(language) {
-  var _a, _b;
   const normalizedLanguage = language.toLowerCase();
-  const locale = (_b = (_a = supportedLanguages.find((supportedLanguage) => supportedLanguage === normalizedLanguage)) != null ? _a : supportedLanguages.find((supportedLanguage) => normalizedLanguage.startsWith(`${supportedLanguage}-`))) != null ? _b : "en";
+  const locale = supportedLanguages.find((supportedLanguage) => supportedLanguage === normalizedLanguage) ?? supportedLanguages.find((supportedLanguage) => normalizedLanguage.startsWith(`${supportedLanguage}-`)) ?? "en";
   return Object.fromEntries(
     Object.entries(pollingModeNameKeys).map(([mode, translationKey]) => [
       mode,

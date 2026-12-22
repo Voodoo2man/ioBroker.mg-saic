@@ -18,7 +18,11 @@ var __copyProps = (to, from, except, desc) => {
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 var state_of_charge_exports = {};
 __export(state_of_charge_exports, {
-  resolveStateOfCharge: () => resolveStateOfCharge
+  SOC_MAX_AGE_MS: () => SOC_MAX_AGE_MS,
+  resolveStateOfCharge: () => resolveStateOfCharge,
+  resolveStatusSoc: () => resolveStatusSoc,
+  restoreSocReading: () => restoreSocReading,
+  supportsStatusSoc: () => supportsStatusSoc
 });
 module.exports = __toCommonJS(state_of_charge_exports);
 function resolveStateOfCharge(rawValue) {
@@ -32,8 +36,32 @@ function resolveStateOfCharge(rawValue) {
   }
   return { stateOfCharge: Number(stateOfCharge.toFixed(1)), rawValue: raw, source: "bmsPackSOCDsp" };
 }
+const SOC_MAX_AGE_MS = 15 * 6e4;
+function supportsStatusSoc(region, series) {
+  return region?.trim() === "EU" && /^EH32(?:[A-Z0-9]|\s|$)/i.test(series?.trim() ?? "");
+}
+function resolveStatusSoc(value, statusTime, region, series, now) {
+  if (!supportsStatusSoc(region, series) || typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 100 || typeof statusTime !== "number") {
+    return void 0;
+  }
+  const updatedAt = statusTime * 1e3;
+  if (!Number.isFinite(updatedAt) || updatedAt > now || now - updatedAt > SOC_MAX_AGE_MS) {
+    return void 0;
+  }
+  return { value, source: "extendedData1", updatedAt };
+}
+function restoreSocReading(value, source, updatedAt, now) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 100 || source !== "bmsPackSOCDsp" && source !== "extendedData1" || typeof updatedAt !== "number" || !Number.isFinite(updatedAt) || updatedAt <= 0 || updatedAt > now) {
+    return void 0;
+  }
+  return { value, source, updatedAt };
+}
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
-  resolveStateOfCharge
+  SOC_MAX_AGE_MS,
+  resolveStateOfCharge,
+  resolveStatusSoc,
+  restoreSocReading,
+  supportsStatusSoc
 });
 //# sourceMappingURL=state-of-charge.js.map

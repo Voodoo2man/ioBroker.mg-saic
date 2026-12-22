@@ -35,10 +35,10 @@ var import_saic_crypto = require("./saic-crypto");
 var import_status_metadata = require("./status-metadata");
 const EVENT_POLL_INTERVAL_MS = 1e4;
 function getClimateTemperatureRange(series) {
-  if (series == null ? void 0 : series.startsWith("EH32")) {
+  if (series?.startsWith("EH32")) {
     return { min: 17, max: 31 };
   }
-  if (series == null ? void 0 : series.startsWith("MZS3E")) {
+  if (series?.startsWith("MZS3E")) {
     return { min: 16, max: 31 };
   }
   return { min: 16, max: 28 };
@@ -48,7 +48,7 @@ function climateTemperatureToIndex(temperature, series) {
   if (!Number.isInteger(temperature) || temperature < min || temperature > max) {
     throw new Error(`Climate temperature must be an integer from ${min} to ${max} C`);
   }
-  return ((series == null ? void 0 : series.startsWith("EH32")) ? 3 : 2) + temperature - min;
+  return (series?.startsWith("EH32") ? 3 : 2) + temperature - min;
 }
 function targetSocPercentToCode(percentage) {
   if (!Number.isInteger(percentage) || percentage < 40 || percentage > 100 || percentage % 10 !== 0) {
@@ -121,6 +121,7 @@ class SaicHttpError extends Error {
     super(message);
     this.status = status;
   }
+  status;
 }
 function isVehicleStatusTimestampValid(statusTime, now) {
   if (statusTime === void 0) {
@@ -149,22 +150,21 @@ class SaicApiClient {
   constructor(fetchFunction = fetch, now = Date.now, wait = void 0, debug = () => void 0, monotonicNow = () => performance.now(), timerFunctions = defaultTimerFunctions) {
     this.fetchFunction = fetchFunction;
     this.now = now;
-    this.wait = wait != null ? wait : ((milliseconds, signal) => new Promise((resolve, reject) => {
-      if (signal == null ? void 0 : signal.aborted) {
+    this.wait = wait ?? ((milliseconds, signal) => new Promise((resolve, reject) => {
+      if (signal?.aborted) {
         reject(signal.reason instanceof Error ? signal.reason : new Error("Request was aborted"));
         return;
       }
       const timerHandle = {};
       const onAbort = () => {
-        var _a;
-        (_a = timerHandle.cancel) == null ? void 0 : _a.call(timerHandle);
-        reject((signal == null ? void 0 : signal.reason) instanceof Error ? signal.reason : new Error("Request was aborted"));
+        timerHandle.cancel?.();
+        reject(signal?.reason instanceof Error ? signal.reason : new Error("Request was aborted"));
       };
       timerHandle.cancel = this.timerFunctions.setTimeout(() => {
-        signal == null ? void 0 : signal.removeEventListener("abort", onAbort);
+        signal?.removeEventListener("abort", onAbort);
         resolve();
       }, milliseconds);
-      signal == null ? void 0 : signal.addEventListener("abort", onAbort, { once: true });
+      signal?.addEventListener("abort", onAbort, { once: true });
     }));
     this.monotonicNow = monotonicNow;
     this.timerFunctions = timerFunctions;
@@ -178,7 +178,6 @@ class SaicApiClient {
    * @param signal Optional caller cancellation signal.
    */
   async login(options, signal) {
-    var _a, _b;
     const requestTime = this.now();
     const timestamp = String(requestTime);
     const contentType = "application/x-www-form-urlencoded";
@@ -241,7 +240,7 @@ class SaicApiClient {
         signal
       );
     } catch (error) {
-      if (signal == null ? void 0 : signal.aborted) {
+      if (signal?.aborted) {
         throw signal.reason;
       }
       if (error instanceof SaicBodyReadError) {
@@ -263,8 +262,8 @@ class SaicApiClient {
     if (Number(envelope.code) !== 0) {
       throw new Error(`SAIC login was rejected with code ${formatSaicResponseCode(envelope.code)}`);
     }
-    const accessToken = (_a = envelope.data) == null ? void 0 : _a.access_token;
-    const expiresIn = (_b = envelope.data) == null ? void 0 : _b.expires_in;
+    const accessToken = envelope.data?.access_token;
+    const expiresIn = envelope.data?.expires_in;
     if (!accessToken || !Number.isFinite(expiresIn) || !expiresIn) {
       throw new Error("SAIC login response did not contain a valid access token");
     }
@@ -278,7 +277,6 @@ class SaicApiClient {
    * @param signal Optional caller cancellation signal.
    */
   async listVehicles(options, accessToken, signal) {
-    var _a;
     const timestamp = String(this.now());
     const requestPath = "/vehicle/list";
     const contentType = "application/json";
@@ -311,7 +309,7 @@ class SaicApiClient {
       const requestUrl = new URL(requestPath.replace(/^\/+/, ""), baseUrl);
       result = await this.fetchResponse(requestUrl, { method: "GET", headers }, 15e3, signal);
     } catch (error) {
-      if (signal == null ? void 0 : signal.aborted) {
+      if (signal?.aborted) {
         throw signal.reason;
       }
       if (error instanceof SaicBodyReadError) {
@@ -337,12 +335,11 @@ class SaicApiClient {
         `SAIC vehicle list request was rejected with code ${formatSaicResponseCode(envelope.code)}`
       );
     }
-    if (!Array.isArray((_a = envelope.data) == null ? void 0 : _a.vinList)) {
+    if (!Array.isArray(envelope.data?.vinList)) {
       throw new Error("SAIC vehicle list response did not contain a vehicle list");
     }
     const seenVins = /* @__PURE__ */ new Set();
     return envelope.data.vinList.flatMap((item) => {
-      var _a2, _b;
       if (!item || typeof item !== "object" || Array.isArray(item)) {
         return [];
       }
@@ -380,14 +377,14 @@ class SaicApiClient {
           const safeValue = typeof itemValue === "string" ? itemValue : typeof itemValue === "number" && Number.isFinite(itemValue) ? String(itemValue) : void 0;
           return typeof itemCode === "string" && itemCode.length <= 128 && safeValue !== void 0 && safeValue.length <= 128 ? [{ itemCode, itemValue: safeValue }] : [];
         });
-        const bType = (_a2 = vehicle.vehicleModelConfiguration.find(
+        const bType = vehicle.vehicleModelConfiguration.find(
           (pair) => pair.itemCode.trim().toLowerCase() === "btype"
-        )) == null ? void 0 : _a2.itemValue;
+        )?.itemValue;
         if (bType !== void 0) {
           vehicle.bType = bType;
         }
       }
-      const topLevelBType = (_b = Object.entries(record).find(([key]) => key.toLowerCase() === "btype")) == null ? void 0 : _b[1];
+      const topLevelBType = Object.entries(record).find(([key]) => key.toLowerCase() === "btype")?.[1];
       if (vehicle.bType === void 0 && (typeof topLevelBType === "string" || typeof topLevelBType === "number" && Number.isFinite(topLevelBType))) {
         vehicle.bType = String(topLevelBType);
       }
@@ -409,31 +406,30 @@ class SaicApiClient {
    * @param requestOptions Optional retry and per-attempt policy.
    */
   async getVehicleStatus(options, accessToken, vin, signal, requestOptions) {
-    var _a, _b;
-    const maxAttempts = (_a = requestOptions == null ? void 0 : requestOptions.maxAttempts) != null ? _a : 5;
+    const maxAttempts = requestOptions?.maxAttempts ?? 5;
     if (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 5) {
       throw new Error("Maximum live status attempts must be an integer between 1 and 5");
     }
     let lastError;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      if (signal == null ? void 0 : signal.aborted) {
+      if (signal?.aborted) {
         throw signal.reason;
       }
-      if ((requestOptions == null ? void 0 : requestOptions.canStartAttempt) && !requestOptions.canStartAttempt()) {
+      if (requestOptions?.canStartAttempt && !requestOptions.canStartAttempt()) {
         throw new SaicVehicleStatusPolicyError();
       }
-      if (requestOptions == null ? void 0 : requestOptions.onAttempt) {
+      if (requestOptions?.onAttempt) {
         await requestOptions.onAttempt(attempt);
       }
-      if ((requestOptions == null ? void 0 : requestOptions.canStartAttempt) && !requestOptions.canStartAttempt()) {
+      if (requestOptions?.canStartAttempt && !requestOptions.canStartAttempt()) {
         throw new SaicVehicleStatusPolicyError();
       }
-      (_b = requestOptions == null ? void 0 : requestOptions.onAttemptStarted) == null ? void 0 : _b.call(requestOptions, attempt);
+      requestOptions?.onAttemptStarted?.(attempt);
       try {
         this.debug(`Live status request for ${vin}: attempt ${attempt}/${maxAttempts}`);
         return await this.requestVehicleStatus(options, accessToken, vin, "/vehicle/status", true, signal);
       } catch (error) {
-        if (signal == null ? void 0 : signal.aborted) {
+        if (signal?.aborted) {
           throw signal.reason;
         }
         if (!(error instanceof RetryableVehicleStatusError)) {
@@ -481,7 +477,7 @@ class SaicApiClient {
     const deadline = this.monotonicNow() + 3e4;
     let eventId = "0";
     for (let requestCount = 0; requestCount < 11; requestCount++) {
-      if (signal == null ? void 0 : signal.aborted) {
+      if (signal?.aborted) {
         throw signal.reason;
       }
       if (this.monotonicNow() >= deadline) {
@@ -533,7 +529,7 @@ class SaicApiClient {
       const returnCode = Number(envelope.code);
       const nextEventId = result.response.headers.get("event-id");
       this.debug(
-        `GET ${requestPath} for ${vin} returned SAIC code ${formatSaicResponseCode(envelope.code)}, data keys: ${formatApiObjectKeys(envelope.data)}, next event-id: ${nextEventId != null ? nextEventId : "none"}`
+        `GET ${requestPath} for ${vin} returned SAIC code ${formatSaicResponseCode(envelope.code)}, data keys: ${formatApiObjectKeys(envelope.data)}, next event-id: ${nextEventId ?? "none"}`
       );
       if (returnCode === 401 || returnCode === 403) {
         throw new SaicHttpError(`SAIC rejected charging status with code ${returnCode}`, returnCode);
@@ -557,7 +553,7 @@ class SaicApiClient {
       const chargingData = envelope.data;
       if (!chargingData || typeof chargingData !== "object" || Array.isArray(chargingData)) {
         throw new Error(
-          `SAIC charging status response did not contain data (code: ${formatSaicResponseCode(envelope.code)}, event-id: ${nextEventId != null ? nextEventId : "none"})`
+          `SAIC charging status response did not contain data (code: ${formatSaicResponseCode(envelope.code)}, event-id: ${nextEventId ?? "none"})`
         );
       }
       const parseFields = (value, reservedFields) => {
@@ -663,7 +659,7 @@ class SaicApiClient {
     const deadline = this.monotonicNow() + 3e4;
     let eventId = "0";
     for (let requestCount = 0; requestCount < (eventPolling ? 11 : 1); requestCount++) {
-      if (signal == null ? void 0 : signal.aborted) {
+      if (signal?.aborted) {
         throw signal.reason;
       }
       if (this.monotonicNow() >= deadline) {
@@ -740,7 +736,7 @@ class SaicApiClient {
       if (nextEventId && envelope.data === void 0) {
         eventId = nextEventId;
       } else if (returnCode !== 0 && eventId !== "0") {
-        eventId = nextEventId != null ? nextEventId : eventId;
+        eventId = nextEventId ?? eventId;
       } else if (returnCode !== 0) {
         throw new Error(`SAIC rejected vehicle command with code ${formatSaicResponseCode(envelope.code)}`);
       } else if (envelope.data !== void 0) {
@@ -916,8 +912,8 @@ class SaicApiClient {
       () => controller.abort(new DOMException("Request timed out", "TimeoutError")),
       timeoutMs
     );
-    const abort = () => controller.abort(signal == null ? void 0 : signal.reason);
-    if (signal == null ? void 0 : signal.aborted) {
+    const abort = () => controller.abort(signal?.reason);
+    if (signal?.aborted) {
       abort();
     } else if (signal) {
       signal.addEventListener("abort", abort, { once: true });
@@ -931,7 +927,7 @@ class SaicApiClient {
       }
     } finally {
       clearTimer();
-      signal == null ? void 0 : signal.removeEventListener("abort", abort);
+      signal?.removeEventListener("abort", abort);
     }
   }
   errorMessage(error) {
@@ -960,7 +956,6 @@ class SaicApiClient {
    * @param signal Optional caller cancellation signal.
    */
   async requestVehicleStatus(options, accessToken, vin, requestPath, useEventId, signal) {
-    var _a;
     const contentType = "application/json";
     const query = new URLSearchParams({
       vin: (0, import_node_crypto.createHash)("sha256").update(vin, "utf8").digest("hex"),
@@ -987,7 +982,7 @@ class SaicApiClient {
     let envelope;
     let responseHeaders;
     while (true) {
-      if (signal == null ? void 0 : signal.aborted) {
+      if (signal?.aborted) {
         throw signal.reason;
       }
       if (useEventId && this.monotonicNow() >= deadline) {
@@ -1026,7 +1021,7 @@ class SaicApiClient {
           `GET ${requestPath} for ${vin} received response and body after ${this.now() - requestStartedAt}ms`
         );
       } catch (error) {
-        if (signal == null ? void 0 : signal.aborted) {
+        if (signal?.aborted) {
           throw signal.reason;
         }
         if (error instanceof SaicBodyReadError) {
@@ -1067,7 +1062,7 @@ class SaicApiClient {
       responseHeaders = response.headers;
       const nextEventId = response.headers.get("event-id");
       this.debug(
-        `GET ${requestPath} for ${vin} returned SAIC code ${formatSaicResponseCode(envelope.code)}, data keys: ${formatApiObjectKeys(envelope.data)}, next event-id: ${nextEventId != null ? nextEventId : "none"}`
+        `GET ${requestPath} for ${vin} returned SAIC code ${formatSaicResponseCode(envelope.code)}, data keys: ${formatApiObjectKeys(envelope.data)}, next event-id: ${nextEventId ?? "none"}`
       );
       const returnCode = Number(envelope.code);
       if (returnCode === 401 || returnCode === 403) {
@@ -1101,7 +1096,7 @@ class SaicApiClient {
       }
       throw new Error(`SAIC vehicle status request was rejected with code ${responseCode}`);
     }
-    if (!((_a = envelope.data) == null ? void 0 : _a.basicVehicleStatus) || typeof envelope.data.basicVehicleStatus !== "object" || Array.isArray(envelope.data.basicVehicleStatus)) {
+    if (!envelope.data?.basicVehicleStatus || typeof envelope.data.basicVehicleStatus !== "object" || Array.isArray(envelope.data.basicVehicleStatus)) {
       const responseKeys = formatApiObjectKeys(envelope);
       const responseEventId = useEventId ? responseHeaders.get("event-id") : null;
       const dataType = envelope.data === null ? "null" : Array.isArray(envelope.data) ? "array" : typeof envelope.data;

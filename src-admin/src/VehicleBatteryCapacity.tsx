@@ -682,6 +682,9 @@ export default class VehicleBatteryCapacity extends ConfigGeneric<ConfigGenericP
 	private pollTimer: ReturnType<typeof setInterval> | undefined;
 	private disposed = false;
 	private loadSequence = 0;
+	private loadInFlight = false;
+	private reloadQueued = false;
+	private readonly submittedCommits = new Map<string, { payload: string; gross: number; net: number }>();
 
 	/**
 	 * Initialize UI-only loading and edit state.
@@ -837,9 +840,14 @@ export default class VehicleBatteryCapacity extends ConfigGeneric<ConfigGenericP
 	}
 
 	private async loadVehicles(initial: boolean): Promise<void> {
-		if (this.disposed || (this.state.loading && !initial)) {
+		if (this.disposed) {
 			return;
 		}
+		if (this.loadInFlight) {
+			this.reloadQueued = true;
+			return;
+		}
+		this.loadInFlight = true;
 		const sequence = ++this.loadSequence;
 		if (initial) {
 			this.setState({ loading: true, error: '' });
@@ -886,10 +894,17 @@ export default class VehicleBatteryCapacity extends ConfigGeneric<ConfigGenericP
 				return;
 			}
 			this.setState({ loading: false, error: error instanceof Error ? error.message : this.text('loadError') });
+		} finally {
+			this.loadInFlight = false;
+			if (this.reloadQueued && !this.disposed) {
+				this.reloadQueued = false;
+				void this.loadVehicles(false);
+			}
 		}
 	}
 
 	private updateDraft = (vehicleId: string, field: 'grossDraft' | 'netDraft', value: string): void => {
+		this.submittedCommits.delete(vehicleId);
 		this.setState(state => ({
 			vehicles: state.vehicles.map(vehicle => {
 				if (vehicle.id !== vehicleId) {
@@ -912,6 +927,7 @@ export default class VehicleBatteryCapacity extends ConfigGeneric<ConfigGenericP
 	};
 
 	private selectCandidate = (vehicleId: string, selectedCandidateId: string): void => {
+		this.submittedCommits.delete(vehicleId);
 		this.setState(state => ({
 			vehicles: state.vehicles.map(vehicle => {
 				if (vehicle.id !== vehicleId) {
@@ -938,6 +954,7 @@ export default class VehicleBatteryCapacity extends ConfigGeneric<ConfigGenericP
 	};
 
 	private reloadVehicle = async (vehicleId: string): Promise<void> => {
+		this.submittedCommits.delete(vehicleId);
 		const current = this.state.vehicles.find(vehicle => vehicle.id === vehicleId);
 		if (!current) {
 			return;
@@ -989,8 +1006,13 @@ export default class VehicleBatteryCapacity extends ConfigGeneric<ConfigGenericP
 		const stateId = `${this.adminContext.adapterName}.${this.adminContext.instance}.vehicles.${vehicle.id}.status.charging.statistics.batteryCapacityOverridesCommit`;
 		this.setState({ saving: vehicle.id });
 		try {
-			await this.adminContext.socket.setState(stateId, { val: JSON.stringify({ gross, net }), ack: false });
+			const submitted = JSON.stringify({ gross, net });
+			await this.adminContext.socket.setState(stateId, { val: submitted, ack: false });
 			if (!this.disposed) {
+				this.submittedCommits.set(vehicle.id, { payload: submitted, gross, net });
+				// Ignore reads started before this write; a queued refresh will read its acknowledgement.
+				this.loadSequence += 1;
+
 				this.setState(
 					state => ({
 						saving: null,
@@ -1003,7 +1025,7 @@ export default class VehicleBatteryCapacity extends ConfigGeneric<ConfigGenericP
 										selectedCandidateId: '',
 										dirty: false,
 										pending: true,
-										commit: { val: JSON.stringify({ gross, net }), ack: false },
+										commit: { val: submitted, ack: false },
 									}
 								: item,
 						),
@@ -1092,6 +1114,7 @@ export default class VehicleBatteryCapacity extends ConfigGeneric<ConfigGenericP
 								];
 						const displayCapacity = (value: unknown): string =>
 							typeof value === 'number' && Number.isFinite(value) ? String(value) : t('notAvailable');
+						const submitted = this.submittedCommits.get(vehicle.id);
 						const validation =
 							this.state.validation[vehicle.id] || (vehicle.dirty && !pairValid ? pairError : '');
 						const canSave =
@@ -1350,6 +1373,10 @@ export default class VehicleBatteryCapacity extends ConfigGeneric<ConfigGenericP
 										{validation === t('saved') &&
 										!vehicle.pending &&
 										vehicle.commit?.ack === true &&
+										submitted &&
+										vehicle.commit.val === submitted.payload &&
+										vehicle.grossOverride === submitted.gross &&
+										vehicle.netOverride === submitted.net &&
 										!vehicle.capacityError ? (
 											<Alert severity="success">{validation}</Alert>
 										) : null}

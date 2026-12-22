@@ -1046,20 +1046,17 @@ for (const field of /* @__PURE__ */ new Set([
   canonicalChargingFieldNames.set(field.toLowerCase(), field);
 }
 function resolveChargingFieldName(key) {
-  var _a;
-  return (_a = canonicalChargingFieldNames.get(key.toLowerCase())) != null ? _a : key;
+  return canonicalChargingFieldNames.get(key.toLowerCase()) ?? key;
 }
 function getChargingFieldValue(fields, key) {
-  var _a;
-  return (_a = Object.entries(fields).find(([field]) => field.toLowerCase() === key.toLowerCase())) == null ? void 0 : _a[1];
+  return Object.entries(fields).find(([field]) => field.toLowerCase() === key.toLowerCase())?.[1];
 }
 function getChargingFieldMetadata(key, series) {
-  var _a, _b;
   const canonicalKey = resolveChargingFieldName(key);
   if (chargingBooleanFields.has(canonicalKey)) {
     return { type: "boolean", role: canonicalKey === "ccuEleccLckCtrlDspCmd" ? "indicator" : "sensor" };
   }
-  const profile = (_a = series == null ? void 0 : series.toUpperCase()) != null ? _a : "";
+  const profile = series?.toUpperCase() ?? "";
   if (canonicalKey === "onBdChrgrAltrCrntInptCrnt" && /EH32|MIS3E/.test(profile)) {
     return { type: "number", role: "value.current", unit: "A", factor: 0.2, precision: 2 };
   }
@@ -1072,10 +1069,9 @@ function getChargingFieldMetadata(key, series) {
   if (["lastChargeEndingPower", "powerUsageSinceLastCharge"].includes(canonicalKey) && profile.includes("AS33P")) {
     return { type: "number", role: "value.energy", unit: "kWh", factor: 1 / 30, precision: 2 };
   }
-  return (_b = chargingFieldMetadata[canonicalKey]) != null ? _b : { type: "number", role: "value" };
+  return chargingFieldMetadata[canonicalKey] ?? { type: "number", role: "value" };
 }
 function normalizeChargingValue(key, value, series, validityFlag) {
-  var _a;
   const canonicalKey = resolveChargingFieldName(key);
   const metadata = getChargingFieldMetadata(canonicalKey, series);
   if (canonicalKey === "bmsChrgOtptCrntReq") {
@@ -1101,7 +1097,7 @@ function normalizeChargingValue(key, value, series, validityFlag) {
   if (typeof value !== "number" || value === -128 || metadata.factor === void 0) {
     return value;
   }
-  const normalized = value * metadata.factor + ((_a = metadata.offset) != null ? _a : 0);
+  const normalized = value * metadata.factor + (metadata.offset ?? 0);
   return metadata.precision === void 0 ? normalized : Number(normalized.toFixed(metadata.precision));
 }
 function calculateRealtimePower(rawCurrent, rawVoltage, currentValidityFlag) {
@@ -1123,7 +1119,6 @@ function getChargingManagementFields(fields) {
   return entries;
 }
 function resolveChargingFieldIds(fieldNames, existingFieldIds) {
-  var _a;
   const existingIdsByName = /* @__PURE__ */ new Map();
   for (const fieldId of existingFieldIds) {
     const name = fieldId.toLowerCase();
@@ -1139,7 +1134,7 @@ function resolveChargingFieldIds(fieldNames, existingFieldIds) {
       continue;
     }
     seenNames.add(name);
-    resolvedIds.push([fieldName, (_a = existingIdsByName.get(name)) != null ? _a : fieldName]);
+    resolvedIds.push([fieldName, existingIdsByName.get(name) ?? fieldName]);
   }
   return resolvedIds;
 }
@@ -1149,13 +1144,11 @@ function getChargingStatisticsFields(fields) {
   return entries;
 }
 function resolveVehicleStatusFieldName(key) {
-  var _a;
-  return (_a = canonicalStatusFieldNames.get(key.toLowerCase())) != null ? _a : key;
+  return canonicalStatusFieldNames.get(key.toLowerCase()) ?? key;
 }
 function getVehicleStatusMetadata(key) {
-  var _a, _b;
   const canonicalKey = resolveVehicleStatusFieldName(key);
-  const name = (_a = statusNames[canonicalKey]) != null ? _a : Object.fromEntries(
+  const name = statusNames[canonicalKey] ?? Object.fromEntries(
     ["en", "de", "ru", "pt", "nl", "fr", "it", "es", "pl", "uk", "zh-cn"].map((language) => [
       language,
       canonicalKey
@@ -1173,7 +1166,7 @@ function getVehicleStatusMetadata(key) {
   }
   return {
     type: "number",
-    role: (_b = statusRoles[canonicalKey]) != null ? _b : "value",
+    role: statusRoles[canonicalKey] ?? "value",
     name,
     ...statusUnits[canonicalKey] ? { unit: statusUnits[canonicalKey] } : {}
   };
@@ -1199,14 +1192,14 @@ function normalizeVehicleStatusValue(key, value, series) {
   }
   const scale = statusScales[canonicalKey];
   const normalizedValue = scale ? Number((value * scale.factor).toFixed(scale.precision)) : value;
-  if (canonicalKey === "batteryVoltage" && (series == null ? void 0 : series.trim().replace(/\s+/g, " ").toUpperCase()) === "AH4EM L") {
+  if (canonicalKey === "batteryVoltage" && series?.trim().replace(/\s+/g, " ").toUpperCase() === "AH4EM L") {
     return Number((normalizedValue * 0.82 + 4.85).toFixed(1));
   }
   return normalizedValue;
 }
 function resolveElectricRange(series, reportedRange, imcuVehicleRange) {
   const isValidRange = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0;
-  if (series == null ? void 0 : series.trim().replace(/\s+/g, " ").toUpperCase().startsWith("AS33P")) {
+  if (series?.trim().replace(/\s+/g, " ").toUpperCase().startsWith("AS33P")) {
     return isValidRange(imcuVehicleRange) ? imcuVehicleRange : void 0;
   }
   return isValidRange(reportedRange) ? reportedRange : void 0;

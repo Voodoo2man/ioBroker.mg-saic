@@ -1,4 +1,7 @@
 import { EventEmitter } from 'node:events';
+import { mkdtemp, mkdir, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createRequire, Module } from 'node:module';
 import { expect } from 'chai';
 import { normalizeConfig, type NormalizedMgSaicConfig, type PollingMode } from './config';
@@ -62,6 +65,9 @@ const chargingStatus: SaicChargingStatus = { chrgMgmtData: {}, rvsChargeStatus: 
 interface PowerSavingAdapterHarness {
 	log: { info: (message: string) => void; warn: (message: string) => void };
 	refreshPowerSavingVehicleStatuses(): Promise<void>;
+	refreshVehicleStatuses(): Promise<void>;
+	markPersistedSocStale(): Promise<void>;
+	writePendingSettingEditsFile(value: string): Promise<void>;
 	applyPollingRuntimeState(id: string, value: unknown): Promise<boolean>;
 	initializePollingRuntime(): Promise<void>;
 	createVehiclePollingObjects(vin: string): Promise<void>;
@@ -87,6 +93,8 @@ interface PowerSavingAdapterHarness {
 	createVehicleChargingObjects: (...args: unknown[]) => Promise<void>;
 	ensureBatteryCapacityStates: (vehicle: SaicVehicle) => Promise<void>;
 	markStateOfChargeUnavailable: (vin: string) => Promise<void>;
+	beginSocCycle: (vin: string) => Promise<void>;
+	pollingSettings: () => PowerSavingPollingSettings;
 	handleBatteryCapacityOverride: (vin: string, state: ioBroker.State) => Promise<void>;
 	onStateChange: (id: string, state: ioBroker.State | null | undefined) => void;
 	reconcileBatteryCapacity: (vin: string) => Promise<void>;
@@ -112,6 +120,7 @@ function createHarness(
 		runtimeLanguage?: string;
 		storedRuntimeOverrides?: string;
 		initialLastEventPoll?: unknown;
+		cacheStatus?: SaicVehicleStatus;
 	} = {},
 ): {
 	adapter: PowerSavingAdapterHarness;
@@ -134,7 +143,7 @@ function createHarness(
 		runtimeStates.set('polling.lastEventPoll', { val: options.initialLastEventPoll, ack: true });
 	}
 	let restoreCount = 0;
-	let cacheResponse = cachedStatus;
+	let cacheResponse = options.cacheStatus ?? cachedStatus;
 	const client = {
 		getCachedVehicleStatus: () => {
 			calls.cache += 1;
@@ -316,6 +325,23 @@ describe('power-saving refresh orchestration', () => {
 		await adapter.refreshPowerSavingVehicleStatuses();
 
 		expect(calls).to.deep.equal({ cache: 2, charging: 0, live: 0 });
+	});
+
+	it('updates SoC from an existing cache-only request without waking the European MG4', async () => {
+		const vin = 'TEST-VIN-1';
+		const timestamp = Math.floor(Date.now() / 1000) - 10;
+		const { adapter, calls, runtimeStates } = createHarness([vin], {
+			cacheStatus: { statusTime: timestamp, basicVehicleStatus: { extendedData1: 58, lockStatus: 1 } },
+		});
+		adapter.vehicles = [{ vin, series: 'EH32MCE S' }];
+		const prototype = Object.getPrototypeOf(adapter) as PowerSavingAdapterHarness;
+		adapter.createCanonicalVehicleStatusObjects = prototype.createCanonicalVehicleStatusObjects.bind(adapter);
+		await adapter.ensureBatteryCapacityStates(adapter.vehicles[0]);
+		await adapter.refreshPowerSavingVehicleStatuses();
+		const energy = `vehicles.${vin}.status.energy`;
+		expect(runtimeStates.get(`${energy}.stateOfCharge`)?.val).to.equal(58);
+		expect(runtimeStates.get(`${energy}.stateOfChargeStale`)?.val).to.equal(false);
+		expect(calls).to.deep.equal({ cache: 1, charging: 0, live: 0 });
 	});
 
 	it('executes a manual full refresh through the mock SAIC client', async () => {
@@ -627,7 +653,7 @@ describe('battery capacity state integration', () => {
 		expect(runtimeStates.get(currentId)).to.deep.equal({ val: 61.7, ack: true });
 	});
 
-	it('uses only validated BMS SoC for canonical state and available energy', async () => {
+	it('keeps the previous SoC marked stale when the BMS fails, without estimating energy', async () => {
 		const vin = 'TEST-VIN-1';
 		const vehicle: SaicVehicle = { vin, series: 'MZS3E', bType: '1', modelYear: '2025' };
 		const { adapter, runtimeStates } = createHarness([vin]);
@@ -657,9 +683,10 @@ describe('battery capacity state integration', () => {
 			chrgMgmtData: { bmsPackSOCDsp: 1023, extendedData1: 860 },
 			rvsChargeStatus: {},
 		});
-		expect(runtimeStates.get(`${energyId}.stateOfCharge`)).to.deep.equal({ val: null, ack: true });
+		expect(runtimeStates.get(`${energyId}.stateOfCharge`)).to.deep.equal({ val: 86, ack: true });
+		expect(runtimeStates.get(`${energyId}.stateOfChargeStale`)).to.deep.equal({ val: true, ack: true });
 		expect(runtimeStates.get(`${energyId}.stateOfChargeSource`)).to.deep.equal({
-			val: 'unavailable',
+			val: 'bmsPackSOCDsp',
 			ack: true,
 		});
 		expect(runtimeStates.get(`${chargingId}.bmsPackSOCDspRaw`)).to.deep.equal({ val: 1023, ack: true });
@@ -671,6 +698,182 @@ describe('battery capacity state integration', () => {
 		});
 		expect(runtimeStates.get(`${energyId}.stateOfCharge`)).to.deep.equal({ val: 0, ack: true });
 		expect(runtimeStates.get(`${statsId}.batteryAvailableEnergy`)).to.deep.equal({ val: 0, ack: true });
+	});
+
+	it('keeps the previous settings file until a replacement succeeds and cleans temporary files', async () => {
+		const directory = await mkdtemp(join(tmpdir(), 'mg-saic-pending-test-'));
+		try {
+			const { adapter } = createHarness([]);
+			const target = join(directory, 'pending.json');
+			Object.assign(adapter, { getPendingSettingEditsFilePath: () => target });
+			await adapter.writePendingSettingEditsFile('["first"]');
+			await adapter.writePendingSettingEditsFile('["second"]');
+			expect(await readFile(target, 'utf8')).to.equal('["second"]');
+			const blocked = join(directory, 'blocked');
+			await mkdir(blocked);
+			Object.assign(adapter, { getPendingSettingEditsFilePath: () => blocked });
+			let rejected = false;
+			try {
+				await adapter.writePendingSettingEditsFile('[]');
+			} catch {
+				rejected = true;
+			}
+			expect(rejected).to.equal(true);
+			expect((await readdir(directory)).sort()).to.deep.equal(['blocked', 'pending.json']);
+			expect(await readFile(target, 'utf8')).to.equal('["second"]');
+		} finally {
+			await rm(directory, { recursive: true, force: true });
+		}
+	});
+
+	it('reports connection loss when the central credential cannot authenticate', async () => {
+		const { adapter } = createHarness([]);
+		const prototype = Object.getPrototypeOf(adapter) as PowerSavingAdapterHarness;
+		adapter.authenticate = prototype.authenticate.bind(adapter);
+		const updates: unknown[][] = [];
+		Object.assign(adapter, {
+			config: { credentialId: 'test' },
+			resolveCentralCredential: () => Promise.reject(new Error('credential unavailable')),
+			setState: (...args: unknown[]) => {
+				updates.push(args);
+				return Promise.resolve();
+			},
+		});
+		let rejected = false;
+		try {
+			await adapter.authenticate();
+		} catch {
+			rejected = true;
+		}
+		expect(rejected).to.equal(true);
+		expect(adapter.accessTokenExpiresAt).to.equal(0);
+		expect(updates).to.deep.equal([['info.connection', false, true]]);
+	});
+
+	it('uses cached MG4 SoC from the existing standard mileage fallback without extra requests', async () => {
+		const vin = 'TEST-VIN-1';
+		const timestamp = Math.floor(Date.now() / 1000) - 10;
+		const { adapter, calls, runtimeStates } = createHarness([vin], {
+			pollingMode: 'standard',
+			cacheStatus: { statusTime: timestamp, basicVehicleStatus: { extendedData1: 61, mileage: 7050 } },
+		});
+		adapter.vehicles = [{ vin, series: 'EH32MCE S' }];
+		adapter.pollingCoordinator.initialize(vin, Date.now(), adapter.pollingSettings());
+		const prototype = Object.getPrototypeOf(adapter) as PowerSavingAdapterHarness;
+		adapter.createVehicleChargingObjects = prototype.createVehicleChargingObjects.bind(adapter);
+		adapter.createCanonicalVehicleStatusObjects = prototype.createCanonicalVehicleStatusObjects.bind(adapter);
+		await adapter.ensureBatteryCapacityStates(adapter.vehicles[0]);
+		await adapter.refreshVehicleStatuses();
+		const energy = `vehicles.${vin}.status.energy`;
+		expect(runtimeStates.get(`${energy}.stateOfCharge`)?.val).to.equal(61);
+		expect(runtimeStates.get(`${energy}.stateOfChargeUpdatedAt`)?.val).to.equal(timestamp * 1000);
+		expect(runtimeStates.get(`${energy}.stateOfChargeStale`)?.val).to.equal(false);
+		expect(calls).to.deep.equal({ cache: 1, charging: 1, live: 1 });
+	});
+
+	it('marks all vehicle SoC values stale if standard authentication fails before polling', async () => {
+		const vins = ['TEST-VIN-1', 'TEST-VIN-2'];
+		const { adapter, calls, runtimeStates } = createHarness(vins, { pollingMode: 'standard' });
+		const prototype = Object.getPrototypeOf(adapter) as PowerSavingAdapterHarness;
+		adapter.createVehicleChargingObjects = prototype.createVehicleChargingObjects.bind(adapter);
+		for (const vehicle of adapter.vehicles) {
+			await adapter.ensureBatteryCapacityStates(vehicle);
+			await adapter.createVehicleChargingObjects(vehicle.vin, {
+				chrgMgmtData: { bmsPackSOCDsp: 700 },
+				rvsChargeStatus: {},
+			});
+		}
+		adapter.accessTokenExpiresAt = 0;
+		adapter.authenticate = () => Promise.reject(new Error('authentication failed'));
+		await adapter.refreshVehicleStatuses();
+		for (const vin of vins) {
+			const energy = `vehicles.${vin}.status.energy`;
+			expect(runtimeStates.get(`${energy}.stateOfCharge`)?.val).to.equal(70);
+			expect(runtimeStates.get(`${energy}.stateOfChargeStale`)?.val).to.equal(true);
+		}
+		expect(calls).to.deep.equal({ cache: 0, charging: 0, live: 0 });
+	});
+
+	it('marks persisted SoC stale before knowing the vehicle list without erasing its provenance', async () => {
+		const { adapter, runtimeStates, runtimeObjects } = createHarness([]);
+		const energy = 'vehicles.EXISTING.status.energy';
+		const available = 'vehicles.EXISTING.status.charging.statistics.BATTERYAVAILABLEENERGY';
+		for (const [id, val] of [
+			[`${energy}.stateOfCharge`, 78],
+			[`${energy}.stateOfChargeUpdatedAt`, 1000],
+			[`${energy}.stateOfChargeSource`, 'bmsPackSOCDsp'],
+			[available, 38],
+		]) {
+			runtimeObjects.set(String(id), { type: 'state' });
+			runtimeStates.set(String(id), { val, ack: true });
+		}
+		await adapter.markPersistedSocStale();
+		expect(runtimeStates.get(`${energy}.stateOfCharge`)?.val).to.equal(78);
+		expect(runtimeStates.get(`${energy}.stateOfChargeUpdatedAt`)?.val).to.equal(1000);
+		expect(runtimeStates.get(`${energy}.stateOfChargeSource`)?.val).to.equal('bmsPackSOCDsp');
+		expect(runtimeStates.get(`${energy}.stateOfChargeStale`)?.val).to.equal(true);
+		expect(runtimeStates.get(available)?.val).to.equal(null);
+	});
+
+	it('uses fresh timestamped EU MG4 fallback, prefers BMS and retains a stale value after failures and restart', async () => {
+		const vin = 'TEST-VIN-1';
+		const vehicle: SaicVehicle = { vin, series: 'EH32MCE S' };
+		const { adapter, calls, runtimeStates } = createHarness([vin]);
+		adapter.vehicles = [vehicle];
+		const prototype = Object.getPrototypeOf(adapter) as PowerSavingAdapterHarness;
+		adapter.createVehicleChargingObjects = prototype.createVehicleChargingObjects.bind(adapter);
+		adapter.createCanonicalVehicleStatusObjects = prototype.createCanonicalVehicleStatusObjects.bind(adapter);
+		await adapter.ensureBatteryCapacityStates(vehicle);
+		const energy = `vehicles.${vin}.status.energy`;
+		const session = `vehicles.${vin}.status.charging.session`;
+		const reading = (field: string): unknown => runtimeStates.get(`${energy}.${field}`)?.val;
+		const timestamp = Math.floor(Date.now() / 1000) - 10;
+		await adapter.beginSocCycle(vin);
+		await adapter.createVehicleChargingObjects(vin, { chrgMgmtData: { bmsPackSOCDsp: 1023 }, rvsChargeStatus: {} });
+		await adapter.createCanonicalVehicleStatusObjects(
+			vin,
+			{ statusTime: timestamp, basicVehicleStatus: { extendedData1: 68 } },
+			'live',
+		);
+		expect(reading('stateOfCharge')).to.equal(68);
+		expect(reading('stateOfChargeSource')).to.equal('extendedData1');
+		expect(reading('stateOfChargeUpdatedAt')).to.equal(timestamp * 1000);
+		expect(reading('stateOfChargeStale')).to.equal(false);
+		expect(runtimeStates.get(`${session}.bmsPackSOCDspRaw`)?.val).to.equal(1023);
+		// Cache first, failed charging second, as in power-saving polling.
+		await adapter.beginSocCycle(vin);
+		await adapter.createCanonicalVehicleStatusObjects(
+			vin,
+			{ statusTime: timestamp + 1, basicVehicleStatus: { extendedData1: 69 } },
+			'cached',
+		);
+		await adapter.markStateOfChargeUnavailable(vin);
+		expect(reading('stateOfCharge')).to.equal(69);
+		expect(reading('stateOfChargeStale')).to.equal(false);
+		await adapter.createVehicleChargingObjects(vin, { chrgMgmtData: { bmsPackSOCDsp: 705 }, rvsChargeStatus: {} });
+		await adapter.createCanonicalVehicleStatusObjects(
+			vin,
+			{ statusTime: timestamp + 2, basicVehicleStatus: { extendedData1: 70 } },
+			'live',
+		);
+		expect(reading('stateOfCharge')).to.equal(70.5);
+		expect(reading('stateOfChargeSource')).to.equal('bmsPackSOCDsp');
+		const bmsTimestamp = reading('stateOfChargeUpdatedAt');
+		await adapter.beginSocCycle(vin);
+		await adapter.markStateOfChargeUnavailable(vin);
+		await adapter.createCanonicalVehicleStatusObjects(
+			vin,
+			{ statusTime: timestamp + 3, basicVehicleStatus: { extendedData1: 12 } },
+			'cached',
+		);
+		expect(reading('stateOfCharge')).to.equal(70.5);
+		expect(reading('stateOfChargeUpdatedAt')).to.equal(bmsTimestamp);
+		expect(reading('stateOfChargeStale')).to.equal(true);
+		await adapter.ensureBatteryCapacityStates(vehicle);
+		expect(reading('stateOfCharge')).to.equal(70.5);
+		expect(reading('stateOfChargeUpdatedAt')).to.equal(bmsTimestamp);
+		expect(reading('stateOfChargeStale')).to.equal(true);
+		expect(calls).to.deep.equal({ cache: 0, charging: 0, live: 0 });
 	});
 
 	it('clears an existing case-preserved session SoC on charging failure without creating one', async () => {

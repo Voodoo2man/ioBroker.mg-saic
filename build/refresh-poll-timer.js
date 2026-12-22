@@ -32,6 +32,8 @@ class RefreshPollTimer {
     this.setTimeout = setTimeout;
     this.clearTimeout = clearTimeout;
   }
+  setTimeout;
+  clearTimeout;
   timeout;
   generation = 0;
   /**

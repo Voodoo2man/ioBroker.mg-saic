@@ -202,6 +202,7 @@ describe('runtime command translations', () => {
 			'stateOfCharge',
 			'stateOfChargeSource',
 			'stateOfChargeUpdatedAt',
+			'stateOfChargeStale',
 			'bmsPackSOCDspRaw',
 			'bmsPackCrntRaw',
 			'bmsPackVolRaw',

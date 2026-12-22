@@ -23,23 +23,13 @@ __export(battery_profiles_exports, {
   resolveBatteryProfile: () => resolveBatteryProfile
 });
 module.exports = __toCommonJS(battery_profiles_exports);
-const normalized = (value) => {
-  var _a;
-  return (_a = value == null ? void 0 : value.trim().replace(/\s+/g, " ").toLocaleUpperCase("en-US")) != null ? _a : "";
-};
-const configValue = (vehicle, item) => {
-  var _a, _b;
-  return (_b = (_a = vehicle.vehicleModelConfiguration) == null ? void 0 : _a.find((entry) => normalized(entry.itemCode) === item)) == null ? void 0 : _b.itemValue;
-};
-const bType = (vehicle) => {
-  var _a;
-  return normalized((_a = configValue(vehicle, "BTYPE")) != null ? _a : vehicle.bType);
-};
+const normalized = (value) => value?.trim().replace(/\s+/g, " ").toLocaleUpperCase("en-US") ?? "";
+const configValue = (vehicle, item) => vehicle.vehicleModelConfiguration?.find((entry) => normalized(entry.itemCode) === item)?.itemValue;
+const bType = (vehicle) => normalized(configValue(vehicle, "BTYPE") ?? vehicle.bType);
 const positiveCapacity = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
 const modelYear = (vehicle) => {
-  var _a, _b;
-  const yearMatch = /\b(20\d{2})\b|\bMY\s?(\d{2})\b/i.exec((_a = vehicle.modelYear) != null ? _a : "");
-  return yearMatch ? Number((_b = yearMatch[1]) != null ? _b : `20${yearMatch[2]}`) : void 0;
+  const yearMatch = /\b(20\d{2})\b|\bMY\s?(\d{2})\b/i.exec(vehicle.modelYear ?? "");
+  return yearMatch ? Number(yearMatch[1] ?? `20${yearMatch[2]}`) : void 0;
 };
 function matches(vehicle, match, region) {
   const year = modelYear(vehicle);
@@ -270,20 +260,11 @@ function resolveBatteryProfile(vehicle, profiles = batteryProfiles, region) {
   if (!candidates.length) {
     return void 0;
   }
-  const highestPriority = Math.max(...candidates.map((profile) => {
-    var _a;
-    return (_a = profile.priority) != null ? _a : 0;
-  }));
-  const selected = candidates.filter((profile) => {
-    var _a;
-    return ((_a = profile.priority) != null ? _a : 0) === highestPriority;
-  });
+  const highestPriority = Math.max(...candidates.map((profile) => profile.priority ?? 0));
+  const selected = candidates.filter((profile) => (profile.priority ?? 0) === highestPriority);
   const distinct = new Set(
     selected.map(
-      (profile) => {
-        var _a, _b;
-        return `${profile.capacityKwh}:${profile.basis}:${(_a = profile.usableCapacityKwh) != null ? _a : ""}:${(_b = profile.nominalCapacityKwh) != null ? _b : ""}`;
-      }
+      (profile) => `${profile.capacityKwh}:${profile.basis}:${profile.usableCapacityKwh ?? ""}:${profile.nominalCapacityKwh ?? ""}`
     )
   );
   return distinct.size === 1 ? selected[0] : void 0;
@@ -301,19 +282,16 @@ function getBatteryProfileCandidates(vehicle, region) {
   return batteryProfiles.filter((profile) => {
     const broadSeriesMatch = profile.match.seriesExact === void 0 && profile.match.seriesStartsWith !== void 0 && normalized(profile.match.seriesStartsWith) !== series;
     return Boolean(profile.sourceUrl) && !(hasExactSeriesProfile && broadSeriesMatch) && couldMatchCandidate(vehicle, profile.match, region);
-  }).map((profile) => {
-    var _a, _b, _c, _d, _e, _f, _g;
-    return {
-      id: profile.id,
-      model: (_a = profile.model) != null ? _a : null,
-      variant: (_b = profile.variant) != null ? _b : null,
-      market: (_c = profile.market) != null ? _c : null,
-      modelYear: (_d = profile.modelYear) != null ? _d : null,
-      grossCapacityKwh: (_e = profile.basis === "gross" ? positiveCapacity(profile.capacityKwh) : null) != null ? _e : positiveCapacity(profile.nominalCapacityKwh),
-      netCapacityKwh: (_g = (_f = positiveCapacity(profile.usableCapacityKwh)) != null ? _f : profile.basis === "usable" ? positiveCapacity(profile.capacityKwh) : null) != null ? _g : positiveCapacity(profile.userSelectableUsableCapacityKwh),
-      sourceUrl: profile.sourceUrl
-    };
-  });
+  }).map((profile) => ({
+    id: profile.id,
+    model: profile.model ?? null,
+    variant: profile.variant ?? null,
+    market: profile.market ?? null,
+    modelYear: profile.modelYear ?? null,
+    grossCapacityKwh: (profile.basis === "gross" ? positiveCapacity(profile.capacityKwh) : null) ?? positiveCapacity(profile.nominalCapacityKwh),
+    netCapacityKwh: positiveCapacity(profile.usableCapacityKwh) ?? (profile.basis === "usable" ? positiveCapacity(profile.capacityKwh) : null) ?? positiveCapacity(profile.userSelectableUsableCapacityKwh),
+    sourceUrl: profile.sourceUrl
+  }));
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {

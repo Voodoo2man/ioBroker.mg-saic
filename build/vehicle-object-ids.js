@@ -23,7 +23,6 @@ __export(vehicle_object_ids_exports, {
 });
 module.exports = __toCommonJS(vehicle_object_ids_exports);
 function indexExistingVehicleObjectIds(objectIds) {
-  var _a;
   const result = /* @__PURE__ */ new Map();
   for (const objectId of objectIds) {
     const match = /^vehicles\.([A-Za-z0-9_-]{1,64})$/.exec(objectId);
@@ -31,7 +30,7 @@ function indexExistingVehicleObjectIds(objectIds) {
       continue;
     }
     const key = match[1].toLowerCase();
-    const existing = (_a = result.get(key)) != null ? _a : [];
+    const existing = result.get(key) ?? [];
     if (!existing.includes(match[1])) {
       existing.push(match[1]);
       existing.sort();
@@ -41,9 +40,8 @@ function indexExistingVehicleObjectIds(objectIds) {
   return result;
 }
 function resolveVehicleObjectId(vehicleObjectIds, vin) {
-  var _a;
   const existingIds = vehicleObjectIds.get(vin.toLowerCase());
-  return (_a = existingIds == null ? void 0 : existingIds[0]) != null ? _a : vin;
+  return existingIds?.[0] ?? vin;
 }
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
