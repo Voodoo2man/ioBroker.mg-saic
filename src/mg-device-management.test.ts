@@ -23,14 +23,14 @@ function harness(): {
 	values: Map<string, ioBroker.State>;
 	writes: Array<[string, unknown]>;
 	objects: Map<string, ioBroker.StateObject>;
-	vehicles: Array<{ id: string; name: string }>;
+	vehicles: Array<{ id: string; name: string; accessCommandsSupported: boolean }>;
 	setAvailable: (value: boolean) => void;
 } {
 	const objects = new Map<string, ioBroker.StateObject>();
 	const values = new Map<string, ioBroker.State>([['info.connection', state(true)]]);
 	const writes: Array<[string, unknown]> = [];
 	let available = true;
-	const vehicles = [{ id: 'ID', name: 'Test vehicle' }];
+	const vehicles = [{ id: 'ID', name: 'Test vehicle', accessCommandsSupported: true }];
 	const add = (suffix: string, common: Partial<ioBroker.StateCommon>, val: ioBroker.StateValue): void => {
 		const id = root + suffix;
 		objects.set(id, {
@@ -100,11 +100,14 @@ describe('MG-SAIC Device Manager', () => {
 	});
 
 	it('requires the real backend confirmation and validates the device and gate again after the dialog', async () => {
-		const { dm, add, writes, values } = harness();
+		const { dm, add, writes, values, vehicles } = harness();
 		add('commands.access.closeBoot', {}, false);
 		add('commands.access.powerTailgateEnabled', { role: 'switch' }, false);
 		expect((await dm.info('ID')).actions).to.have.length(0);
 		values.set(`${root}commands.access.powerTailgateEnabled`, state(true));
+		vehicles[0].accessCommandsSupported = false;
+		expect((await dm.info('ID')).actions).to.have.length(0);
+		vehicles[0].accessCommandsSupported = true;
 		const action = (await dm.info('ID')).actions?.[0];
 		expect(action?.id).to.equal('commands.access.closeBoot');
 		if (!action || !('handler' in action) || !action.handler) {
@@ -112,6 +115,13 @@ describe('MG-SAIC Device Manager', () => {
 		}
 		await action.handler('ID', dialog(false));
 		await action.handler('unrelated', dialog(true));
+		await action.handler(
+			'ID',
+			dialog(true, () => {
+				vehicles[0].accessCommandsSupported = false;
+			}),
+		);
+		vehicles[0].accessCommandsSupported = true;
 		await action.handler(
 			'ID',
 			dialog(true, () => values.set(`${root}commands.access.powerTailgateEnabled`, state(false))),
@@ -153,6 +163,26 @@ describe('MG-SAIC Device Manager', () => {
 		objects.delete(`${root}commands.charging.chargeTargetSoc`);
 		await control.handler('ID', control.id, 40, context);
 		expect(writes).to.have.length(1);
+	});
+
+	it('hides unsupported or stale climate capability and rechecks capability before writes', async () => {
+		const { dm, add, objects, values, writes } = harness();
+		const suffix = 'commands.heating.rearDefrostSwitch';
+		add(suffix, { role: 'switch' }, false);
+		expect((await dm.info('ID')).controls).to.have.length(0);
+		objects.get(root + suffix)!.native.climateCapability = true;
+		expect((await dm.info('ID')).controls).to.have.length(0);
+		values.set(root + suffix, { ...state(false), ts: Date.now() });
+		const control = (await dm.info('ID')).controls?.[0];
+		expect(control?.stateId).to.equal(undefined);
+		if (!control?.handler) {
+			throw new Error('Missing handler');
+		}
+		const context = {} as Parameters<typeof control.handler>[3];
+		values.set(root + suffix, { ...state(null), ts: Date.now() });
+		await control.handler('ID', suffix, true, context);
+		expect(writes).to.have.length(0);
+		expect((await dm.info('ID')).controls).to.have.length(0);
 	});
 
 	it('validates finite values, bools and string enums without coercion', () => {

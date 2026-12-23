@@ -14,6 +14,7 @@ interface ManagedVehicle {
 	name?: string;
 	modelName?: string;
 	brandName?: string;
+	accessCommandsSupported?: boolean;
 }
 
 /** Fixed allowlist: never let the GUI submit an arbitrary ioBroker state ID. */
@@ -52,6 +53,17 @@ const EDIT_FIELDS = [
 	'commands.charging.chargeTargetSoc',
 	'commands.charging.chargingCurrentLimit',
 ] as const;
+const DYNAMIC_CLIMATE_FIELDS = new Set<string>([
+	'commands.climate.climateMode',
+	'commands.climate.airConditioning',
+	'commands.climate.frontDefrostSwitch',
+	'commands.heating.rearDefrostSwitch',
+	'commands.heating.steeringHeatSwitch',
+	'commands.heating.frontLeftSeatSwitch',
+	'commands.heating.frontRightSeatSwitch',
+	'commands.heating.rearLeftSeatSwitch',
+	'commands.heating.rearRightSeatSwitch',
+]);
 const BUTTON_FIELDS: ReadonlyArray<{ path: string; gate?: string }> = [
 	...['climateStart', 'climateStop', 'climateTemperatureApply', 'frontDefrost'].map(x => ({
 		path: `commands.climate.${x}`,
@@ -137,6 +149,9 @@ export class MgDeviceManagement extends DeviceManagement {
 		if (!gate) {
 			return true;
 		}
+		if (!this.vehicles().find(vehicle => vehicle.id === id)?.accessCommandsSupported) {
+			return false;
+		}
 		const object = await this.adapter.getObjectAsync(`vehicles.${id}.${gate}`);
 		const state = await this.adapter.getStateAsync(`vehicles.${id}.${gate}`);
 		return object?.type === 'state' && object.common.write === true && state?.ack === true && state.val === true;
@@ -147,7 +162,31 @@ export class MgDeviceManagement extends DeviceManagement {
 			return undefined;
 		}
 		const object = await this.adapter.getObjectAsync(`vehicles.${id}.${suffix}`);
-		return object?.type === 'state' && object.common.write ? object : undefined;
+		if (
+			object?.type !== 'state' ||
+			!object.common.write ||
+			!(await this.currentClimateCapability(id, suffix, object))
+		) {
+			return undefined;
+		}
+		return object;
+	}
+
+	private async currentClimateCapability(id: string, suffix: string, object: ioBroker.StateObject): Promise<boolean> {
+		if (!DYNAMIC_CLIMATE_FIELDS.has(suffix)) {
+			return true;
+		}
+		if (object.native?.climateCapability !== true) {
+			return false;
+		}
+		const current = await this.adapter.getStateAsync(`vehicles.${id}.${suffix}`);
+		return (
+			current?.ack === true &&
+			current.val !== null &&
+			current.ts <= Date.now() &&
+			Date.now() - current.ts <= 900_000 &&
+			validDeviceControlValue(object.common, current.val)
+		);
 	}
 
 	protected async getDeviceInfo(id: string): Promise<DeviceInfo<string>> {
@@ -186,7 +225,12 @@ export class MgDeviceManagement extends DeviceManagement {
 		}
 		for (const suffix of EDIT_FIELDS) {
 			const entry = objects.get(suffix.toLowerCase());
-			if (!entry || !entry.object.common.write || !entry.object.common.read) {
+			if (
+				!entry ||
+				!entry.object.common.write ||
+				!entry.object.common.read ||
+				!(await this.currentClimateCapability(id, suffix, entry.object))
+			) {
 				continue;
 			}
 			const common = entry.object.common;
@@ -214,10 +258,10 @@ export class MgDeviceManagement extends DeviceManagement {
 				step: common.step,
 				options,
 				needsConnection: true,
-				stateId: entry.id,
+				// For writable controls, getStateHandler and handler are the only access paths.
 				state: (await this.adapter.getStateAsync(prefix + suffix)) ?? emptyState(),
 				getStateHandler: async deviceId =>
-					deviceId === id && this.vehicles().some(item => item.id === id)
+					deviceId === id && (await this.commandObject(id, suffix))
 						? ((await this.adapter.getStateAsync(prefix + suffix)) ?? emptyState())
 						: emptyState(),
 				handler: async (deviceId, actionId, value) => {
