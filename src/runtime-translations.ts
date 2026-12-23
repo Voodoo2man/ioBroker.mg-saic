@@ -135,6 +135,7 @@ const runtimeNames: Record<string, LocalizedName> = {
 		pl: 'Koła z niskim ciśnieniem',
 		uk: 'Колеса з низьким тиском',
 		'zh-cn': '胎压过低的车轮',
+	},
 	climateMode: {
 		en: 'Climate mode',
 		de: 'Klimamodus',
