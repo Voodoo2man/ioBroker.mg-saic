@@ -109,34 +109,31 @@ describe('MG-SAIC Device Manager', () => {
 		expect((await dm.info('ID')).actions).to.have.length(0);
 		vehicles[0].accessCommandsSupported = true;
 		const action = (await dm.info('ID')).actions?.[0];
-		expect(action?.id).to.equal('vehicleAccess');
-		expect(action?.inputBefore?.options?.map(option => option.value)).to.deep.equal([
-			'',
-			'commands.access.closeBoot',
-		]);
+		expect(action?.id).to.equal('commands.access.closeBoot');
+		expect(action?.inputBefore).to.equal(undefined);
+		expect(action?.icon).to.match(/^data:image\/svg\+xml;base64,/);
+		expect(action?.description).to.include({ de: 'Kofferraum schließen' });
 		if (!action || !('handler' in action) || !action.handler) {
 			throw new Error('Missing handler');
 		}
-		await action.handler('ID', dialog(false), { value: 'commands.access.closeBoot' });
+		await action.handler('ID', dialog(false));
 		await action.handler('ID', dialog(true), { value: 'commands.access.invalid' });
 		await action.handler('ID', dialog(true), { value: '' });
-		await action.handler('unrelated', dialog(true), { value: 'commands.access.closeBoot' });
+		await action.handler('unrelated', dialog(true));
 		await action.handler(
 			'ID',
 			dialog(true, () => {
 				vehicles[0].accessCommandsSupported = false;
 			}),
-			{ value: 'commands.access.closeBoot' },
 		);
 		vehicles[0].accessCommandsSupported = true;
 		await action.handler(
 			'ID',
 			dialog(true, () => values.set(`${root}commands.access.powerTailgateEnabled`, state(false))),
-			{ value: 'commands.access.closeBoot' },
 		);
 		expect(writes).to.deep.equal([]);
 		values.set(`${root}commands.access.powerTailgateEnabled`, state(true));
-		await action.handler('ID', dialog(true), { value: 'commands.access.closeBoot' });
+		await action.handler('ID', dialog(true));
 		expect(writes).to.deep.equal([[`${root}commands.access.closeBoot`, { val: true, ack: false }]]);
 	});
 
@@ -205,7 +202,7 @@ describe('MG-SAIC Device Manager', () => {
 		expect(writes).to.deep.equal([]);
 	});
 
-	it('groups important controls, keeps just one access menu, and gives card indicators native visibility choices', async () => {
+	it('groups important controls, uses compact access icon buttons, and gives card indicators native visibility choices', async () => {
 		const { dm, add, writes } = harness();
 		add('status.energy.stateOfCharge', { type: 'number', write: false, unit: '%' }, 82);
 		add('status.energy.fuelRangeElec', { type: 'number', write: false, unit: 'km' }, 216);
@@ -218,7 +215,11 @@ describe('MG-SAIC Device Manager', () => {
 		add('commands.access.lock', {}, false);
 		add('commands.access.unlock', {}, false);
 		const result = await dm.info('ID');
-		expect(result.actions?.map(a => a.id)).to.deep.equal(['vehicleAccess']);
+		expect(result.actions?.map(a => a.id)).to.deep.equal(['commands.access.lock', 'commands.access.unlock']);
+		expect(
+			result.actions?.every(a => a.icon?.startsWith('data:image/svg+xml;base64,') && !a.title && !a.inputBefore),
+		).to.equal(true);
+		expect(new Set(result.actions?.map(a => a.icon)).size).to.equal(2);
 		expect(result.controls?.filter(c => c.type === 'group').map(c => c.id)).to.deep.equal([
 			'climate',
 			'charging',

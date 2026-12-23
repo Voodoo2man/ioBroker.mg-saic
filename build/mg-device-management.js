@@ -366,36 +366,57 @@ const BUTTON_FIELDS = [
     rt("chargingSettingsApply", "Apply charging settings", "Ladeeinstellungen \xFCbernehmen")
   ]
 ];
+function accessIcon(path) {
+  return `data:image/svg+xml;base64,${Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#518cce" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`).toString("base64")}`;
+}
 const ACCESS_FIELDS = [
-  { path: "commands.access.lock", label: rt("lock", "Lock vehicle", "Fahrzeug verriegeln") },
-  { path: "commands.access.unlock", label: rt("unlock", "Unlock vehicle", "Fahrzeug entriegeln") },
-  { path: "commands.access.openBoot", label: rt("openBoot", "Open boot", "Kofferraum \xF6ffnen") },
+  {
+    path: "commands.access.lock",
+    icon: accessIcon("M7 10V7a5 5 0 0 1 10 0v3M5 10h14v11H5zM12 14v3"),
+    label: rt("lock", "Lock vehicle", "Fahrzeug verriegeln")
+  },
+  {
+    path: "commands.access.unlock",
+    icon: accessIcon("M7 10V7a5 5 0 0 1 9.5-2M5 10h14v11H5zM12 14v3"),
+    label: rt("unlock", "Unlock vehicle", "Fahrzeug entriegeln")
+  },
+  {
+    path: "commands.access.openBoot",
+    icon: accessIcon("M3 16h18v4H3zM5 16l2-5h10l2 5M5 10l7-7 7 7M12 3v5"),
+    label: rt("openBoot", "Open boot", "Kofferraum \xF6ffnen")
+  },
   {
     path: "commands.access.closeBoot",
+    icon: accessIcon("M3 16h18v4H3zM5 16l2-5h10l2 5M8 5l4 4 4-4M12 2v7"),
     label: rt("closeBoot", "Close boot", "Kofferraum schlie\xDFen"),
     gate: "commands.access.powerTailgateEnabled"
   },
   {
     path: "commands.access.ventilateWindows",
+    icon: accessIcon("M3 6h18l-3 13H6zM7 13h10M8 10h8"),
     label: rt("ventilateWindows", "Ventilate windows", "Fensterl\xFCftung"),
     gate: "commands.access.windowControlEnabled"
   },
   {
     path: "commands.access.openWindows",
+    icon: accessIcon("M3 5h18l-3 14H6zM8 12l4 4 4-4M12 9v7"),
     label: rt("openWindows", "Open windows", "Fenster \xF6ffnen"),
     gate: "commands.access.windowControlEnabled"
   },
   {
     path: "commands.access.closeWindows",
+    icon: accessIcon("M3 5h18l-3 14H6zM8 12l4-4 4 4M12 8v7"),
     label: rt("closeWindows", "Close windows", "Fenster schlie\xDFen"),
     gate: "commands.access.windowControlEnabled"
   },
   {
     path: "commands.charging.chargingPortLock",
+    icon: accessIcon("M3 4v5m5-5v5M1 9h9v3a4.5 4.5 0 0 1-4.5 4.5V21M14 13v-2a3 3 0 0 1 6 0v2M12 13h10v8H12z"),
     label: rt("chargingPortLock", "Lock charging port", "Ladeanschluss verriegeln")
   },
   {
     path: "commands.charging.chargingPortUnlock",
+    icon: accessIcon("M3 4v5m5-5v5M1 9h9v3a4.5 4.5 0 0 1-4.5 4.5V21M14 13v-2a3 3 0 0 1 5.5-1.6M12 13h10v8H12z"),
     label: rt("chargingPortUnlock", "Unlock charging port", "Ladeanschluss entriegeln")
   }
 ];
@@ -628,65 +649,26 @@ class MgDeviceManagement extends import_dm_utils.DeviceManagement {
         }
       });
     }
-    const access = [];
     for (const option of ACCESS_FIELDS) {
       const object = objects.get(option.path.toLowerCase())?.object;
-      if (object?.common.type === "boolean" && object.common.role === "button" && object.common.write && await this.gateEnabled(id, option.gate)) {
-        access.push(option);
+      if (object?.common.type !== "boolean" || object.common.role !== "button" || !object.common.write || !await this.gateEnabled(id, option.gate)) {
+        continue;
       }
-    }
-    if (access.length) {
       actions.push({
-        id: "vehicleAccess",
-        title: rt("commandGroup_access", "Access", "Zugang"),
-        variant: "outlined",
+        id: option.path,
+        icon: option.icon,
+        description: option.label,
         needsConnection: true,
-        inputBefore: {
-          type: "select",
-          label: tr(
-            "Select vehicle action",
-            "Fahrzeugaktion ausw\xE4hlen",
-            "\u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u0435",
-            "Selecionar a\xE7\xE3o",
-            "Kies voertuigactie",
-            "Choisir une action",
-            "Scegli azione",
-            "Elegir acci\xF3n",
-            "Wybierz dzia\u0142anie",
-            "\u0412\u0438\u0431\u0435\u0440\u0456\u0442\u044C \u0434\u0456\u044E",
-            "\u9009\u62E9\u8F66\u8F86\u64CD\u4F5C"
-          ),
-          options: [
-            {
-              value: "",
-              label: tr(
-                "Select\u2026",
-                "Ausw\xE4hlen\u2026",
-                "\u0412\u044B\u0431\u0440\u0430\u0442\u044C\u2026",
-                "Selecionar\u2026",
-                "Kiezen\u2026",
-                "Choisir\u2026",
-                "Seleziona\u2026",
-                "Seleccionar\u2026",
-                "Wybierz\u2026",
-                "\u0412\u0438\u0431\u0440\u0430\u0442\u0438\u2026",
-                "\u9009\u62E9\u2026"
-              )
-            },
-            ...access.map((item) => ({ value: item.path, label: item.label }))
-          ],
-          defaultValue: ""
-        },
         handler: async (deviceId, context, options) => {
-          const selected = access.find((item) => item.path === options?.value);
+          const selected = option;
           const valid = async () => {
-            if (deviceId !== id || !selected || !await this.gateEnabled(id, selected.gate)) {
+            if (deviceId !== id || options?.value !== void 0 || !await this.gateEnabled(id, selected.gate)) {
               return false;
             }
             const current = await this.commandObject(id, selected.path);
             return current?.common.type === "boolean" && current.common.role === "button";
           };
-          if (!selected || !await valid()) {
+          if (!await valid()) {
             return { refresh: "devices" };
           }
           const label = selected.label;
