@@ -345,6 +345,57 @@ describe('power-saving refresh orchestration', () => {
 		expect(calls).to.deep.equal({ cache: 1, charging: 0, live: 0 });
 	});
 
+	it('updates tyre warnings through canonical polling and rejects unacknowledged or unsupported access controls', async () => {
+		const vin = 'TEST-ACCESS-1';
+		const { adapter, runtimeStates, calls } = createHarness([vin]);
+		const model = { vin, series: 'MIS3E S' };
+		adapter.vehicles = [model];
+		const access = adapter as unknown as {
+			ensureAccessStates(vehicle: SaicVehicle): Promise<void>;
+			executeVehicleCommand(vin: string, command: string): Promise<void>;
+			triggerPostCommandRefresh(vin: string): void;
+		};
+		const root = `vehicles.${vin}`;
+		const thresholdId = `${root}.status.tires.tyrePressureLowThreshold`;
+		const settingId = `${root}.commands.access.windowControlEnabled`;
+		runtimeStates.set(settingId, { val: true, ack: false });
+		runtimeStates.set(thresholdId, { val: 99, ack: true });
+		await access.ensureAccessStates(model);
+		expect(runtimeStates.get(settingId)).to.deep.equal({ val: false, ack: true });
+		expect(runtimeStates.get(thresholdId)).to.deep.equal({ val: 2.34, ack: true });
+		const prototype = Object.getPrototypeOf(adapter) as PowerSavingAdapterHarness;
+		adapter.createCanonicalVehicleStatusObjects = prototype.createCanonicalVehicleStatusObjects.bind(adapter);
+		await adapter.createCanonicalVehicleStatusObjects(
+			vin,
+			{
+				statusTime: Math.floor(Date.now() / 1000),
+				basicVehicleStatus: { frontLeftTyrePressure: 55, tyrePressureLowThreshold: 9 },
+			},
+			'cached',
+		);
+		expect(runtimeStates.get(`${root}.status.tires.tyrePressureLow`)?.val).to.equal(true);
+		expect(runtimeStates.get(`${root}.status.tires.tyrePressureLowWheels`)?.val).to.equal(
+			'["frontLeftTyrePressure"]',
+		);
+		expect(runtimeStates.get(thresholdId)?.val).to.equal(2.34);
+		let sent = 0;
+		adapter.client.sendVehicleCommand = () => {
+			sent++;
+			return Promise.resolve();
+		};
+		access.triggerPostCommandRefresh = () => undefined;
+		await access.executeVehicleCommand(vin, 'ventilateWindows');
+		expect(sent).to.equal(0);
+		runtimeStates.set(settingId, { val: true, ack: true });
+		await access.executeVehicleCommand(vin, 'ventilateWindows');
+		expect(sent).to.equal(1);
+		expect(runtimeStates.get(`${root}.status.access.ventilationRequested`)?.val).to.equal(true);
+		adapter.vehicles = [{ vin, series: 'EH32' }];
+		await access.executeVehicleCommand(vin, 'openWindows');
+		expect(sent).to.equal(1);
+		expect(calls).to.deep.equal({ cache: 0, charging: 0, live: 0 });
+	});
+
 	it('executes a manual full refresh through the mock SAIC client', async () => {
 		const { adapter, calls } = createHarness(['TEST-VIN-1'], { manualRefresh: true });
 

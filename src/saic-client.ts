@@ -141,6 +141,10 @@ export type SaicVehicleCommand =
 	| 'lock'
 	| 'unlock'
 	| 'openBoot'
+	| 'closeBoot'
+	| 'ventilateWindows'
+	| 'openWindows'
+	| 'closeWindows'
 	| 'climateStart'
 	| 'climateStop'
 	| 'frontDefrost'
@@ -1181,6 +1185,35 @@ export class SaicApiClient {
 					chrgCtrlReq: 0,
 					tboxV2XReq: 0,
 					tboxEleccLckCtrlReq: command === 'chargingPortUnlock' ? 2 : 1,
+					vin: hashedVin,
+				},
+			};
+		}
+		if (command === 'closeBoot') {
+			return {
+				path: '/vehicle/control',
+				body: { rvcReqType: '9', rvcParams: [{ paramId: 31, paramValue: 'Ag==' }], vin: hashedVin },
+			};
+		}
+		if (command === 'ventilateWindows' || command === 'openWindows' || command === 'closeWindows') {
+			return {
+				path: '/vehicle/control',
+				body: {
+					rvcReqType: '3',
+					rvcParams: [8, 9, 10, 11, 12, 13].map(paramId => ({
+						paramId,
+						paramValue: Buffer.from([
+							paramId === 8
+								? 0
+								: paramId === 13
+									? command === 'ventilateWindows'
+										? 1
+										: command === 'openWindows'
+											? 2
+											: 0
+									: 1,
+						]).toString('base64'),
+					})),
 					vin: hashedVin,
 				},
 			};

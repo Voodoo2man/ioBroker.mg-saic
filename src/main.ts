@@ -49,6 +49,17 @@ import {
 	type SaicVehicleStatus,
 	type SaicChargingStatus,
 } from './saic-client';
+import {
+	accessCommands,
+	defaultTyreThreshold,
+	derivedAccessFieldNames,
+	isAccessCommand,
+	observeVentilation,
+	supportsAccessCommands,
+	tyrePressureWarning,
+	validTyreThreshold,
+	type VentilationObservation,
+} from './access-features';
 import { resolveSaicRegion } from './regions';
 import { isRefreshCommand, normalizeStateChangeId } from './refresh-command';
 import { RefreshPollQueue } from './refresh-poll-queue';
@@ -118,6 +129,7 @@ const vehicleCommands: Array<{ id: SaicVehicleCommand }> = [
 	{ id: 'lock' },
 	{ id: 'unlock' },
 	{ id: 'openBoot' },
+	...accessCommands.map(id => ({ id })),
 	{ id: 'climateStart' },
 	{ id: 'climateStop' },
 	{ id: 'frontDefrost' },
@@ -136,6 +148,10 @@ const commandGroups: Partial<Record<SaicVehicleCommand, string>> = {
 	lock: 'access',
 	unlock: 'access',
 	openBoot: 'access',
+	closeBoot: 'access',
+	ventilateWindows: 'access',
+	openWindows: 'access',
+	closeWindows: 'access',
 	climateStart: 'climate',
 	climateStop: 'climate',
 	frontDefrost: 'climate',
@@ -329,6 +345,10 @@ class MgSaic extends utils.Adapter {
 	private readonly vehicleStatusFieldIds = new Map<string, Map<string, string>>();
 	private readonly lastStatusTimes = new Map<string, number>();
 	private readonly lastCanonicalStatusTimes = new Map<string, number>();
+	private readonly ventilationObservations = new Map<string, VentilationObservation>();
+	private readonly tyreWork = new Map<string, Promise<void>>();
+	private readonly tyreThresholds = new Map<string, number>();
+	private readonly tyreStatusSnapshots = new Map<string, SaicVehicleStatus>();
 	private readonly vehicleCommandsInProgress = new Set<string>();
 	private readonly commandFeedbackSequence = new CommandFeedbackSequence();
 	private readonly pendingSettingEdits = new Map<string, number>();
@@ -1645,6 +1665,20 @@ class MgSaic extends utils.Adapter {
 		if (!state || state.ack) {
 			return;
 		}
+		const accessSettingVehicle = this.vehicles.find(({ vin }) => {
+			const root = `vehicles.${this.getVehicleObjectId(vin)}`;
+			return [
+				'commands.access.windowControlEnabled',
+				'commands.access.powerTailgateEnabled',
+				'status.tires.tyrePressureLowThreshold',
+			].some(path => eventId === `${this.namespace}.${root}.${path}`);
+		});
+		if (accessSettingVehicle) {
+			void this.handleAccessSetting(accessSettingVehicle, eventId.slice(this.namespace.length + 1), state).catch(
+				() => this.log.error('Could not update vehicle access or tyre setting.'),
+			);
+			return;
+		}
 		const batteryVehicle = this.vehicles.find(({ vin }) => {
 			const ids = this.batteryStateIds.get(vin.toLowerCase());
 			return (
@@ -2112,6 +2146,20 @@ class MgSaic extends utils.Adapter {
 			if (!this.client || !this.loginOptions) {
 				throw new Error('SAIC client is not initialized');
 			}
+			if (isAccessCommand(command)) {
+				const vehicle = this.vehicles.find(item => item.vin.toLowerCase() === vin.toLowerCase());
+				const setting = command === 'closeBoot' ? 'powerTailgateEnabled' : 'windowControlEnabled';
+				const enabled = await this.getStateAsync(
+					`vehicles.${this.getVehicleObjectId(vin)}.commands.access.${setting}`,
+				);
+				if (
+					!supportsAccessCommands(this.effectivePollingConfig?.region, vehicle?.series) ||
+					enabled?.val !== true ||
+					enabled.ack !== true
+				) {
+					throw new Error('Remote access command not enabled for this verified vehicle model');
+				}
+			}
 			if (!this.accessToken || this.accessTokenExpiresAt <= Date.now() + 30_000) {
 				await this.authenticate();
 			}
@@ -2123,6 +2171,17 @@ class MgSaic extends utils.Adapter {
 				this.abortController.signal,
 			);
 			await this.setLastCommandFeedback(vin, command, 'apiConfirmed', attempt);
+			if (command === 'ventilateWindows' || command === 'openWindows' || command === 'closeWindows') {
+				if (command === 'ventilateWindows') {
+					this.ventilationObservations.set(vin.toLowerCase(), { requestedAt: Date.now(), sawOpen: false });
+				} else {
+					this.ventilationObservations.delete(vin.toLowerCase());
+				}
+				await this.setStateAsync(
+					`vehicles.${this.getVehicleObjectId(vin)}.status.access.ventilationRequested`,
+					{ val: command === 'ventilateWindows', ack: true },
+				).catch(() => this.log.warn('Could not update ventilation request indicator'));
+			}
 			this.triggerPostCommandRefresh(vin);
 			this.log.info(`SAIC ${command} command completed for ${vin}`);
 		} catch (error) {
@@ -2201,6 +2260,9 @@ class MgSaic extends utils.Adapter {
 		}
 		this.log.debug(`Writing ${Object.keys(values).length} values under ${statusId}`);
 		for (const [key, value] of Object.entries(values)) {
+			if (derivedAccessFieldNames.some(field => field.toLowerCase() === key.toLowerCase())) {
+				continue;
+			}
 			if (this.stopping) {
 				return;
 			}
@@ -3286,6 +3348,9 @@ class MgSaic extends utils.Adapter {
 		}
 		await this.createVehicleStatusObjects(vin, status);
 		if (!this.stopping) {
+			await this.updateAccessStatus(vin, status);
+		}
+		if (!this.stopping) {
 			await this.updateSocFromStatus(vin, status);
 		}
 		if (!this.stopping) {
@@ -3419,7 +3484,14 @@ class MgSaic extends utils.Adapter {
 		if (!lastCommandSucceededState || typeof lastCommandSucceededState.val !== 'boolean') {
 			await this.setStateAsync(lastCommandSucceededId, { val: false, ack: true });
 		}
+		await this.ensureAccessStates(vehicle);
 		for (const command of vehicleCommands) {
+			if (
+				isAccessCommand(command.id) &&
+				!supportsAccessCommands(this.effectivePollingConfig?.region, vehicle.series)
+			) {
+				continue;
+			}
 			const commandId = this.vehicleCommandStatePath(vehicle.vin, command.id);
 			await this.setObjectNotExistsAsync(commandId, {
 				type: 'state',
@@ -3637,6 +3709,168 @@ class MgSaic extends utils.Adapter {
 			await this.setStateAsync(`${deviceId}.${key}`, { val: value, ack: true });
 		}
 		await this.createVehiclePollingObjects(vehicle.vin);
+	}
+
+	private async ensureAccessStates(vehicle: SaicVehicle): Promise<void> {
+		const root = `vehicles.${this.getVehicleObjectId(vehicle.vin)}`;
+		for (const group of ['status', 'status.tires']) {
+			await this.setObjectNotExistsAsync(`${root}.${group}`, {
+				type: 'channel',
+				common: { name: getRuntimeName(group === 'status' ? 'currentStatus' : 'tires') },
+				native: {},
+			});
+		}
+		const ensure = async (
+			id: string,
+			common: ioBroker.StateCommon,
+			initial: ioBroker.StateValue,
+			reset = false,
+		): Promise<void> => {
+			await this.setObjectNotExistsAsync(id, { type: 'state', common, native: {} });
+			if (reset || !(await this.getStateAsync(id))) {
+				await this.setStateAsync(id, { val: initial, ack: true });
+			}
+		};
+		await ensure(
+			`${root}.status.tires.tyrePressureLowThreshold`,
+			{
+				name: getRuntimeName('tyrePressureLowThreshold'),
+				role: 'level',
+				type: 'number',
+				read: true,
+				write: true,
+				unit: 'bar',
+				min: 0.1,
+				max: 8,
+				def: defaultTyreThreshold,
+			},
+			defaultTyreThreshold,
+		);
+		const thresholdId = `${root}.status.tires.tyrePressureLowThreshold`;
+		const configured = await this.getStateAsync(thresholdId);
+		const threshold = configured?.ack && validTyreThreshold(configured.val) ? configured.val : defaultTyreThreshold;
+		this.tyreThresholds.set(vehicle.vin.toLowerCase(), threshold);
+		if (!configured?.ack || configured.val !== threshold) {
+			await this.setStateAsync(thresholdId, { val: threshold, ack: true });
+		}
+		await ensure(
+			`${root}.status.tires.tyrePressureLow`,
+			{ name: getRuntimeName('tyrePressureLow'), role: 'indicator', type: 'boolean', read: true, write: false },
+			null,
+			true,
+		);
+		await ensure(
+			`${root}.status.tires.tyrePressureLowWheels`,
+			{ name: getRuntimeName('tyrePressureLowWheels'), role: 'json', type: 'string', read: true, write: false },
+			null,
+			true,
+		);
+		this.subscribeStates(`${root}.status.tires.tyrePressureLowThreshold`);
+		if (!supportsAccessCommands(this.effectivePollingConfig?.region, vehicle.series)) {
+			return;
+		}
+		for (const setting of ['windowControlEnabled', 'powerTailgateEnabled']) {
+			await ensure(
+				`${root}.commands.access.${setting}`,
+				{ name: getRuntimeName(setting), role: 'switch', type: 'boolean', read: true, write: true, def: false },
+				false,
+			);
+			const id = `${root}.commands.access.${setting}`;
+			const stored = await this.getStateAsync(id);
+			if (!stored?.ack || typeof stored.val !== 'boolean') {
+				await this.setStateAsync(id, { val: false, ack: true });
+			}
+		}
+		await this.setObjectNotExistsAsync(`${root}.status.access`, {
+			type: 'channel',
+			common: { name: getRuntimeName('access') },
+			native: {},
+		});
+		await ensure(
+			`${root}.status.access.ventilationRequested`,
+			{
+				name: getRuntimeName('ventilationRequested'),
+				role: 'indicator',
+				type: 'boolean',
+				read: true,
+				write: false,
+			},
+			null,
+			true,
+		);
+	}
+
+	private async handleAccessSetting(vehicle: SaicVehicle, id: string, state: ioBroker.State): Promise<void> {
+		if (id.endsWith('.tyrePressureLowThreshold')) {
+			const key = vehicle.vin.toLowerCase();
+			const value = validTyreThreshold(state.val)
+				? state.val
+				: (this.tyreThresholds.get(key) ?? defaultTyreThreshold);
+			this.tyreThresholds.set(key, value);
+			await this.setStateAsync(id, { val: value, ack: true });
+			const status = this.tyreStatusSnapshots.get(vehicle.vin.toLowerCase());
+			if (status) {
+				await this.updateTyreWarning(vehicle.vin);
+			}
+			return;
+		}
+		const enabled =
+			supportsAccessCommands(this.effectivePollingConfig?.region, vehicle.series) && state.val === true;
+		await this.setStateAsync(id, { val: enabled, ack: true });
+	}
+
+	private async updateTyreWarning(vin: string): Promise<void> {
+		const key = vin.toLowerCase();
+		const previous = this.tyreWork.get(key) ?? Promise.resolve();
+		const work = previous.catch(() => undefined).then(() => this.writeTyreWarning(vin));
+		this.tyreWork.set(key, work);
+		try {
+			await work;
+		} finally {
+			if (this.tyreWork.get(key) === work) {
+				this.tyreWork.delete(key);
+			}
+		}
+	}
+
+	private async writeTyreWarning(vin: string): Promise<void> {
+		const status = this.tyreStatusSnapshots.get(vin.toLowerCase());
+		if (this.stopping || !status) {
+			return;
+		}
+		const root = `vehicles.${this.getVehicleObjectId(vin)}.status.tires`;
+		const configured = this.tyreThresholds.get(vin.toLowerCase());
+		const series = this.vehicles.find(item => item.vin.toLowerCase() === vin.toLowerCase())?.series;
+		const warning = tyrePressureWarning(
+			status.basicVehicleStatus,
+			validTyreThreshold(configured) ? configured : defaultTyreThreshold,
+			series,
+		);
+		await this.setStateAsync(`${root}.tyrePressureLow`, { val: warning.low, ack: true });
+		await this.setStateAsync(`${root}.tyrePressureLowWheels`, {
+			val: warning.wheels === null ? null : JSON.stringify(warning.wheels),
+			ack: true,
+		});
+	}
+
+	private async updateAccessStatus(vin: string, status: SaicVehicleStatus): Promise<void> {
+		const key = vin.toLowerCase();
+		this.tyreStatusSnapshots.set(key, status);
+		await this.updateTyreWarning(vin);
+		const observation = this.ventilationObservations.get(key);
+		if (!observation) {
+			return;
+		}
+		const updated = observeVentilation(observation, status.basicVehicleStatus, status.statusTime);
+		if (updated) {
+			this.ventilationObservations.set(key, updated);
+		} else {
+			this.ventilationObservations.delete(key);
+			await this.setStateAsync(`vehicles.${this.getVehicleObjectId(vin)}.status.access.ventilationRequested`, {
+				val: false,
+				ack: true,
+			});
+		}
 	}
 
 	private async createVehiclePollingObjects(vin: string): Promise<void> {
