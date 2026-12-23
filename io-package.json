@@ -145,8 +145,10 @@
     "mode": "daemon",
     "type": "vehicle",
     "compact": true,
+    "messagebox": true,
     "supportedMessages": {
-      "health": true
+      "health": true,
+      "deviceManager": true
     },
     "connectionType": "cloud",
     "dataSource": "poll",

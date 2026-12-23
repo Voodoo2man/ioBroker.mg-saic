@@ -345,6 +345,57 @@ describe('power-saving refresh orchestration', () => {
 		expect(calls).to.deep.equal({ cache: 1, charging: 0, live: 0 });
 	});
 
+	it('updates tyre warnings through canonical polling and rejects unacknowledged or unsupported access controls', async () => {
+		const vin = 'TEST-ACCESS-1';
+		const { adapter, runtimeStates, calls } = createHarness([vin]);
+		const model = { vin, series: 'MIS3E S' };
+		adapter.vehicles = [model];
+		const access = adapter as unknown as {
+			ensureAccessStates(vehicle: SaicVehicle): Promise<void>;
+			executeVehicleCommand(vin: string, command: string): Promise<void>;
+			triggerPostCommandRefresh(vin: string): void;
+		};
+		const root = `vehicles.${vin}`;
+		const thresholdId = `${root}.status.tires.tyrePressureLowThreshold`;
+		const settingId = `${root}.commands.access.windowControlEnabled`;
+		runtimeStates.set(settingId, { val: true, ack: false });
+		runtimeStates.set(thresholdId, { val: 99, ack: true });
+		await access.ensureAccessStates(model);
+		expect(runtimeStates.get(settingId)).to.deep.equal({ val: false, ack: true });
+		expect(runtimeStates.get(thresholdId)).to.deep.equal({ val: 2.34, ack: true });
+		const prototype = Object.getPrototypeOf(adapter) as PowerSavingAdapterHarness;
+		adapter.createCanonicalVehicleStatusObjects = prototype.createCanonicalVehicleStatusObjects.bind(adapter);
+		await adapter.createCanonicalVehicleStatusObjects(
+			vin,
+			{
+				statusTime: Math.floor(Date.now() / 1000),
+				basicVehicleStatus: { frontLeftTyrePressure: 55, tyrePressureLowThreshold: 9 },
+			},
+			'cached',
+		);
+		expect(runtimeStates.get(`${root}.status.tires.tyrePressureLow`)?.val).to.equal(true);
+		expect(runtimeStates.get(`${root}.status.tires.tyrePressureLowWheels`)?.val).to.equal(
+			'["frontLeftTyrePressure"]',
+		);
+		expect(runtimeStates.get(thresholdId)?.val).to.equal(2.34);
+		let sent = 0;
+		adapter.client.sendVehicleCommand = () => {
+			sent++;
+			return Promise.resolve();
+		};
+		access.triggerPostCommandRefresh = () => undefined;
+		await access.executeVehicleCommand(vin, 'ventilateWindows');
+		expect(sent).to.equal(0);
+		runtimeStates.set(settingId, { val: true, ack: true });
+		await access.executeVehicleCommand(vin, 'ventilateWindows');
+		expect(sent).to.equal(1);
+		expect(runtimeStates.get(`${root}.status.access.ventilationRequested`)?.val).to.equal(true);
+		adapter.vehicles = [{ vin, series: 'EH32' }];
+		await access.executeVehicleCommand(vin, 'openWindows');
+		expect(sent).to.equal(1);
+		expect(calls).to.deep.equal({ cache: 0, charging: 0, live: 0 });
+	});
+
 	it('executes a manual full refresh through the mock SAIC client', async () => {
 		const { adapter, calls } = createHarness(['TEST-VIN-1'], { manualRefresh: true });
 
@@ -835,6 +886,183 @@ describe('battery capacity state integration', () => {
 		expect(runtimeStates.get(`${energy}.stateOfChargeSource`)?.val).to.equal('bmsPackSOCDsp');
 		expect(runtimeStates.get(`${energy}.stateOfChargeStale`)?.val).to.equal(true);
 		expect(runtimeStates.get(available)?.val).to.equal(null);
+	});
+
+	it('publishes trip statistics for an observed drive independently per vehicle without API calls', async () => {
+		const vin = 'TEST-TRIP';
+		const other = 'TEST-OTHER';
+		const { adapter, calls, runtimeStates } = createHarness([vin, other]);
+		adapter.vehicles = [
+			{ vin, series: 'EH32' },
+			{ vin: other, series: 'EH32' },
+		];
+		const prototype = Object.getPrototypeOf(adapter) as PowerSavingAdapterHarness;
+		adapter.createVehicleChargingObjects = prototype.createVehicleChargingObjects.bind(adapter);
+		adapter.createCanonicalVehicleStatusObjects = prototype.createCanonicalVehicleStatusObjects.bind(adapter);
+		const at = Math.floor(Date.now() / 1000) - 30;
+		for (const [seconds, mode, distance, energy] of [
+			[0, 0, 0, 0],
+			[10, 2, 1, 0.2],
+			[20, 0, 10, 2],
+		]) {
+			await adapter.createVehicleChargingObjects(
+				vin,
+				{
+					chrgMgmtData: { bmsChrgSts: 0, bmsPackSOCDsp: 700 },
+					rvsChargeStatus: { mileageSinceLastCharge: distance * 10, powerUsageSinceLastCharge: energy * 10 },
+				},
+				'EH32',
+			);
+			await adapter.createCanonicalVehicleStatusObjects(
+				vin,
+				{ statusTime: at + seconds, basicVehicleStatus: { powerMode: mode, mileage: 10_000 + distance * 10 } },
+				'cached',
+			);
+			await adapter.createCanonicalVehicleStatusObjects(
+				vin,
+				{ statusTime: at + seconds, basicVehicleStatus: { powerMode: mode, mileage: 10_000 + distance * 10 } },
+				'live',
+			);
+		}
+		const base = `vehicles.${vin}.status.trips`;
+		expect(runtimeStates.get(`${base}.lastTripDistance`)).to.deep.equal({ val: 10, ack: true });
+		expect(runtimeStates.get(`${base}.lastTripEfficiency`)?.val).to.equal(5);
+		expect(runtimeStates.has(`vehicles.${other}.status.trips.lastTripDistance`)).to.equal(false);
+		// Simulate standard-mode mileage synthesized from a separate cached report.
+		await adapter.createCanonicalVehicleStatusObjects(
+			vin,
+			{ statusTime: at + 21, basicVehicleStatus: { powerMode: 2, mileage: 10100 } },
+			'live',
+		);
+		await adapter.createCanonicalVehicleStatusObjects(
+			vin,
+			{ statusTime: at + 22, basicVehicleStatus: { powerMode: 0, mileage: 10300 } },
+			'live',
+			{ statusTime: at + 22, basicVehicleStatus: { powerMode: 0 } },
+		);
+		expect(runtimeStates.get(`${base}.lastTripDistance`)?.val).to.equal(10);
+		expect(calls).to.deep.equal({ cache: 0, charging: 0, live: 0 });
+	});
+
+	it('publishes confirmed climate feedback and never acknowledges an API acceptance as physical success', async () => {
+		const vin = 'TEST-CLIMATE';
+		const vehicle: SaicVehicle = { vin, series: 'EH32 S' };
+		const { adapter, runtimeStates, runtimeObjects } = createHarness([vin]);
+		adapter.vehicles = [vehicle];
+		const actual = adapter as unknown as {
+			writeClimateControls: (vin: string, status: SaicVehicleStatus) => Promise<void>;
+			executeClimateControl: (vehicle: SaicVehicle, key: 'airConditioning', requested: boolean) => Promise<void>;
+		};
+		const stateId = `vehicles.${vin}.commands.climate.airConditioning`;
+		const timestamp = Math.floor(Date.now() / 1000);
+		await actual.writeClimateControls(vin, {
+			statusTime: timestamp,
+			basicVehicleStatus: { remoteClimateStatus: 0 },
+		});
+		expect(runtimeObjects.has(stateId)).to.equal(true);
+		expect(runtimeStates.get(stateId)).to.deep.equal({ val: false, ack: true });
+		let sent = 0;
+		adapter.client.sendClimateControl = () => {
+			sent++;
+			return Promise.resolve();
+		};
+		runtimeStates.set(`vehicles.${vin}.commands.climate.climateTemperature`, { val: 22, ack: true });
+		runtimeStates.set(stateId, { val: true, ack: false });
+		await actual.executeClimateControl(vehicle, 'airConditioning', true);
+		expect(sent).to.equal(1);
+		expect(runtimeStates.get(stateId)).to.deep.equal({ val: false, ack: true });
+		await actual.writeClimateControls(vin, {
+			statusTime: timestamp,
+			basicVehicleStatus: { remoteClimateStatus: 3 },
+		});
+		expect(runtimeStates.get(stateId)).to.deep.equal({ val: true, ack: true });
+		await actual.writeClimateControls(vin, {
+			statusTime: timestamp - 901,
+			basicVehicleStatus: { remoteClimateStatus: 3 },
+		});
+		expect(runtimeStates.get(stateId)).to.deep.equal({ val: null, ack: true });
+		await actual.executeClimateControl(vehicle, 'airConditioning', false);
+		expect(sent).to.equal(1);
+	});
+
+	it('does not stop unrelated defrost and blocks paired seat commands until newer telemetry', async () => {
+		const vin = 'TEST-PAIRED';
+		const vehicle: SaicVehicle = { vin, series: 'EH32 S' };
+		const { adapter, runtimeStates } = createHarness([vin]);
+		adapter.vehicles = [vehicle];
+		const actual = adapter as unknown as {
+			writeClimateControls: (vin: string, status: SaicVehicleStatus) => Promise<void>;
+			executeClimateControl: (
+				vehicle: SaicVehicle,
+				key: 'frontLeftSeatSwitch' | 'frontRightSeatSwitch' | 'airConditioning',
+				requested: boolean,
+			) => Promise<void>;
+			executeSeatHeating: (vin: string, seat: 'driver' | 'passenger', level: number) => Promise<void>;
+			pairedSeatCommandTimes: Map<string, number>;
+		};
+		let sent = 0;
+		adapter.client.sendClimateControl = () => {
+			sent++;
+			return Promise.resolve();
+		};
+		adapter.client.sendVehicleSeatHeating = () => {
+			sent++;
+			return Promise.resolve();
+		};
+		const ts = Math.floor(Date.now() / 1000) - 10;
+		const snapshot = (timestamp: number, left: number): SaicVehicleStatus => ({
+			statusTime: timestamp,
+			basicVehicleStatus: { remoteClimateStatus: 5, frontLeftSeatHeatLevel: left, frontRightSeatHeatLevel: 0 },
+		});
+		await actual.writeClimateControls(vin, snapshot(ts, 0));
+		await actual.executeClimateControl(vehicle, 'airConditioning', false);
+		expect(sent).to.equal(0);
+		await actual.executeClimateControl(vehicle, 'frontLeftSeatSwitch', true);
+		expect(sent).to.equal(1);
+		await actual.executeClimateControl(vehicle, 'frontRightSeatSwitch', true);
+		await actual.executeSeatHeating(vin, 'passenger', 1);
+		expect(sent).to.equal(1);
+		// Simulate the passage of time without waiting or making another request.
+		actual.pairedSeatCommandTimes.set(vin.toLowerCase(), ts);
+		await actual.writeClimateControls(vin, snapshot(ts + 1, 1));
+		await actual.executeSeatHeating(vin, 'passenger', 1);
+		expect(sent).to.equal(2);
+		await actual.executeClimateControl(vehicle, 'frontRightSeatSwitch', true);
+		expect(sent).to.equal(2);
+		expect(runtimeStates.get(`vehicles.${vin}.commands.heating.frontRightSeatSwitch`)).to.deep.equal({
+			val: false,
+			ack: true,
+		});
+	});
+
+	it('expires climate and battery heating observations during normal polling without extra requests', async () => {
+		const vin = 'TEST-CLIMATE-EXPIRY';
+		const vehicle: SaicVehicle = { vin, series: 'EH32 S' };
+		const { adapter, runtimeStates, calls } = createHarness([vin]);
+		adapter.vehicles = [vehicle];
+		const actual = adapter as unknown as {
+			writeClimateControls: (vin: string, status: SaicVehicleStatus) => Promise<void>;
+			writeBatteryHeatingStatus: (vin: string, fields: SaicChargingStatus['chrgMgmtData']) => Promise<void>;
+			expireClimateObservations: (vin: string) => Promise<void>;
+			lastClimateStatus: Map<string, { status: SaicVehicleStatus }>;
+			batteryHeatingObservedAt: Map<string, number>;
+		};
+		await actual.writeClimateControls(vin, {
+			statusTime: Math.floor(Date.now() / 1000),
+			basicVehicleStatus: { remoteClimateStatus: 3 },
+		});
+		await actual.writeBatteryHeatingStatus(vin, { bmsPTCHeatReqDspCmd: 1 });
+		const climate = `vehicles.${vin}.commands.climate.airConditioning`;
+		const battery = `vehicles.${vin}.status.charging.session.batteryHeatingActive`;
+		expect(runtimeStates.get(climate)?.val).to.equal(true);
+		expect(runtimeStates.get(battery)?.val).to.equal(true);
+		actual.lastClimateStatus.get(vin.toLowerCase())!.status.statusTime = Math.floor(Date.now() / 1000) - 901;
+		actual.batteryHeatingObservedAt.set(vin.toLowerCase(), Date.now() - 901_000);
+		await actual.expireClimateObservations(vin);
+		expect(runtimeStates.get(climate)).to.deep.equal({ val: null, ack: true });
+		expect(runtimeStates.get(battery)).to.deep.equal({ val: null, ack: true });
+		expect(calls.live).to.equal(0);
+		expect(calls.charging).to.equal(0);
 	});
 
 	it('uses fresh timestamped EU MG4 fallback, prefers BMS and retains a stale value after failures and restart', async () => {

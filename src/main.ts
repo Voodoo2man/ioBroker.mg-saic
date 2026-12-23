@@ -1,6 +1,30 @@
+import {
+	batteryHeatingStatus,
+	climateControlFeedback,
+	climateControlKeys,
+	climateModes,
+	climateProfile,
+	climateTargetIndex,
+	decodeClimateMode,
+	resolveClimateAction,
+	seatLevel,
+	supportsClimateControl,
+	type ClimateControl,
+} from './climate-controls';
 import * as utils from '@iobroker/adapter-core';
+import {
+	observeTripCharging,
+	observeTripStatus,
+	parseTripStatistics,
+	resetTripObservation,
+	tripFuelTankLitres,
+	tripStatisticsValues,
+	tripStatisticsName,
+	type TripStatistics,
+} from './trip-statistics';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { MgDeviceManagement } from './mg-device-management';
 import { dirname, join } from 'node:path';
 import {
 	DEFAULT_POLL_INTERVAL_SECONDS,
@@ -40,6 +64,17 @@ import {
 	type SaicVehicleStatus,
 	type SaicChargingStatus,
 } from './saic-client';
+import {
+	accessCommands,
+	defaultTyreThreshold,
+	derivedAccessFieldNames,
+	isAccessCommand,
+	observeVentilation,
+	supportsAccessCommands,
+	tyrePressureWarning,
+	validTyreThreshold,
+	type VentilationObservation,
+} from './access-features';
 import { resolveSaicRegion } from './regions';
 import { isRefreshCommand, normalizeStateChangeId } from './refresh-command';
 import { RefreshPollQueue } from './refresh-poll-queue';
@@ -109,6 +144,7 @@ const vehicleCommands: Array<{ id: SaicVehicleCommand }> = [
 	{ id: 'lock' },
 	{ id: 'unlock' },
 	{ id: 'openBoot' },
+	...accessCommands.map(id => ({ id })),
 	{ id: 'climateStart' },
 	{ id: 'climateStop' },
 	{ id: 'frontDefrost' },
@@ -127,6 +163,10 @@ const commandGroups: Partial<Record<SaicVehicleCommand, string>> = {
 	lock: 'access',
 	unlock: 'access',
 	openBoot: 'access',
+	closeBoot: 'access',
+	ventilateWindows: 'access',
+	openWindows: 'access',
+	closeWindows: 'access',
 	climateStart: 'climate',
 	climateStop: 'climate',
 	frontDefrost: 'climate',
@@ -191,6 +231,7 @@ const settingInputsByAction: Record<SettingAction, string[]> = {
 };
 
 const commandFeedbackCommandIds = [
+	...climateControlKeys,
 	...vehicleCommands.map(({ id }) => id),
 	...settingActions.map(({ id }) => id),
 	'driverSeatHeatLevel',
@@ -291,6 +332,23 @@ class MgSaic extends utils.Adapter {
 		this.on('ready', this.onReady.bind(this));
 		this.on('stateChange', this.onStateChange.bind(this));
 		this.on('message', this.onMessage.bind(this));
+		new MgDeviceManagement(
+			this,
+			() =>
+				this.vehicles.map(vehicle => ({
+					id: this.getVehicleObjectId(vehicle.vin),
+					name: vehicle.name,
+					modelName: vehicle.modelName,
+					brandName: vehicle.brandName,
+					series: vehicle.series,
+					accessCommandsSupported: supportsAccessCommands(
+						this.effectivePollingConfig?.region,
+						vehicle.series,
+					),
+				})),
+			() => !this.stopping,
+			() => this.runtimeLanguage,
+		);
 		this.on('unload', this.onUnload.bind(this));
 	}
 
@@ -320,7 +378,14 @@ class MgSaic extends utils.Adapter {
 	private readonly vehicleStatusFieldIds = new Map<string, Map<string, string>>();
 	private readonly lastStatusTimes = new Map<string, number>();
 	private readonly lastCanonicalStatusTimes = new Map<string, number>();
+	private readonly ventilationObservations = new Map<string, VentilationObservation>();
+	private readonly tyreWork = new Map<string, Promise<void>>();
+	private readonly tyreThresholds = new Map<string, number>();
+	private readonly tyreStatusSnapshots = new Map<string, SaicVehicleStatus>();
 	private readonly vehicleCommandsInProgress = new Set<string>();
+	private readonly batteryHeatingObservedAt = new Map<string, number>();
+	private readonly pairedSeatCommandTimes = new Map<string, number>();
+	private lastClimateStatus?: Map<string, { status: SaicVehicleStatus; receivedAt: number }>;
 	private readonly commandFeedbackSequence = new CommandFeedbackSequence();
 	private readonly pendingSettingEdits = new Map<string, number>();
 	private pendingSettingEditsWrite: Promise<void> = Promise.resolve();
@@ -423,6 +488,9 @@ class MgSaic extends utils.Adapter {
 		}
 		await this.setState('info.connection', false, true);
 		await this.markPersistedSocStale().catch(() => this.log.warn('Could not mark persisted SoC stale at startup.'));
+		await this.markPersistedClimateUnavailable().catch(() =>
+			this.log.warn('Could not mark persisted climate states unavailable.'),
+		);
 		await this.setState('info.backend', config.region?.trim() || 'not configured', true);
 		if (!(await this.clearDeprecatedCredentials())) {
 			const message = 'Could not clear deprecated iSmart login values from the adapter configuration';
@@ -1236,6 +1304,7 @@ class MgSaic extends utils.Adapter {
 						statusErrors.push(`Ignored older live status for ${vehicle.vin}`);
 						continue;
 					}
+					const originalTripStatus = status;
 					if (status.basicVehicleStatus.mileage === undefined) {
 						try {
 							await this.restorePollingCounters(vehicle.vin, Date.now());
@@ -1279,7 +1348,7 @@ class MgSaic extends utils.Adapter {
 						if (EXPOSE_SOURCE_STATUS_DATAPOINTS) {
 							await this.createVehicleStatusObjects(vehicle.vin, status, 'liveStatus', 'liveStatus');
 						}
-						await this.createCanonicalVehicleStatusObjects(vehicle.vin, status, 'live');
+						await this.createCanonicalVehicleStatusObjects(vehicle.vin, status, 'live', originalTripStatus);
 						if (!this.stopping && status.statusTime !== undefined) {
 							this.lastStatusTimes.set(vehicle.vin, status.statusTime);
 							if (
@@ -1304,6 +1373,11 @@ class MgSaic extends utils.Adapter {
 						statusErrors.push(`Could not write live status for ${vehicle.vin}: ${details}`);
 						this.log.error(`Could not write live status for ${vehicle.vin}: ${details}`);
 					}
+				}
+				for (const vehicle of this.vehicles) {
+					await this.expireClimateObservations(vehicle.vin).catch(() =>
+						this.log.debug('Could not expire climate observations.'),
+					);
 				}
 				if (this.refreshPollQueue.hasQueuedRefresh && followUpUsed) {
 					this.refreshPollQueue.clearQueuedRefresh();
@@ -1580,6 +1654,11 @@ class MgSaic extends utils.Adapter {
 					}
 					await this.updateVehiclePollingDiagnostics(vehicle.vin);
 				}
+				for (const vehicle of this.vehicles) {
+					await this.expireClimateObservations(vehicle.vin).catch(() =>
+						this.log.debug('Could not expire climate observations.'),
+					);
+				}
 				if (this.refreshPollQueue.hasQueuedRefresh && followUpUsed) {
 					this.refreshPollQueue.clearQueuedRefresh();
 				} else if (this.refreshPollQueue.hasQueuedRefresh) {
@@ -1635,6 +1714,31 @@ class MgSaic extends utils.Adapter {
 		}
 		if (!state || state.ack) {
 			return;
+		}
+		const accessSettingVehicle = this.vehicles.find(({ vin }) => {
+			const root = `vehicles.${this.getVehicleObjectId(vin)}`;
+			return [
+				'commands.access.windowControlEnabled',
+				'commands.access.powerTailgateEnabled',
+				'status.tires.tyrePressureLowThreshold',
+			].some(path => eventId === `${this.namespace}.${root}.${path}`);
+		});
+		if (accessSettingVehicle) {
+			void this.handleAccessSetting(accessSettingVehicle, eventId.slice(this.namespace.length + 1), state).catch(
+				() => this.log.error('Could not update vehicle access or tyre setting.'),
+			);
+			return;
+		}
+		for (const vehicle of this.vehicles) {
+			const control = climateControlKeys.find(
+				key => eventId === `${this.namespace}.${this.climateControlId(vehicle.vin, key)}`,
+			);
+			if (control) {
+				void this.executeClimateControl(vehicle, control, state.val).catch(() =>
+					this.log.error('Could not complete climate state handling.'),
+				);
+				return;
+			}
 		}
 		const batteryVehicle = this.vehicles.find(({ vin }) => {
 			const ids = this.batteryStateIds.get(vin.toLowerCase());
@@ -1910,6 +2014,257 @@ class MgSaic extends utils.Adapter {
 		}
 	}
 
+	private async markPersistedClimateUnavailable(): Promise<void> {
+		const prefix = `${this.namespace}.vehicles.`;
+		const objects = await this.getObjectListAsync({ startkey: prefix, endkey: `${prefix}\u9999` });
+		for (const row of objects.rows) {
+			if (this.stopping) {
+				return;
+			}
+			if (
+				row.value.type === 'state' &&
+				row.id.startsWith(prefix) &&
+				(row.value.native?.climateCapability === true ||
+					/^vehicles\.[^.]+\.status\.(?:climate\.climateMode|charging\.session\.batteryHeating(?:Active|StopReason))$/.test(
+						row.id.slice(this.namespace.length + 1),
+					))
+			) {
+				await this.setStateAsync(row.id.slice(this.namespace.length + 1), { val: null, ack: true });
+			}
+		}
+	}
+
+	/** Clear derived values at the ordinary polling cadence without waking the car. */
+	private async expireClimateObservations(vin: string): Promise<void> {
+		if (this.stopping) {
+			return;
+		}
+		const key = vin.toLowerCase();
+		const observation = this.lastClimateStatus?.get(key);
+		const timestamp = observation?.status.statusTime;
+		if (
+			observation &&
+			(typeof timestamp !== 'number' ||
+				!Number.isFinite(timestamp) ||
+				Date.now() - timestamp * 1000 > 900_000 ||
+				timestamp * 1000 > Date.now())
+		) {
+			this.lastClimateStatus?.delete(key);
+			for (const id of [
+				`vehicles.${this.getVehicleObjectId(vin)}.status.climate.climateMode`,
+				...climateControlKeys.map(control => this.climateControlId(vin, control)),
+			]) {
+				const current = await this.getStateAsync(id);
+				if (current?.ack && current.val !== null) {
+					await this.setStateAsync(id, { val: null, ack: true });
+				}
+			}
+		}
+		const chargingAt = this.batteryHeatingObservedAt.get(key);
+		if (chargingAt !== undefined && (Date.now() - chargingAt > 900_000 || chargingAt > Date.now())) {
+			await this.writeBatteryHeatingStatus(vin);
+		}
+	}
+
+	private climateControlId(vin: string, key: ClimateControl): string {
+		const group =
+			key === 'climateMode' || key === 'airConditioning' || key === 'frontDefrostSwitch' ? 'climate' : 'heating';
+		return `vehicles.${this.getVehicleObjectId(vin)}.commands.${group}.${key}`;
+	}
+
+	private async writeClimateControls(vin: string, status: SaicVehicleStatus): Promise<void> {
+		const vehicle = this.vehicles.find(item => item.vin.toLowerCase() === vin.toLowerCase());
+		const series = vehicle?.series;
+		const map = (this.lastClimateStatus ??= new Map());
+		map.set(vin.toLowerCase(), { status, receivedAt: Date.now() });
+		const timestamp = status.statusTime;
+		const fresh =
+			typeof timestamp === 'number' &&
+			Number.isFinite(timestamp) &&
+			timestamp * 1000 <= Date.now() &&
+			Date.now() - timestamp * 1000 <= 900_000;
+		const mode = fresh ? decodeClimateMode(status.basicVehicleStatus.remoteClimateStatus, series) : null;
+		const modeId = `vehicles.${this.getVehicleObjectId(vin)}.status.climate.climateMode`;
+		if (mode !== null || (await this.getObjectAsync(modeId))) {
+			await this.setObjectNotExistsAsync(modeId, {
+				type: 'state',
+				common: { name: getRuntimeName('climateMode'), type: 'string', role: 'text', read: true, write: false },
+				native: {},
+			});
+			await this.setStateAsync(modeId, { val: mode, ack: true });
+		}
+		for (const key of climateControlKeys) {
+			if (this.stopping) {
+				return;
+			}
+			const id = this.climateControlId(vin, key);
+			const existing = await this.getObjectAsync(id);
+			if (
+				!fresh ||
+				!supportsClimateControl(
+					key,
+					status,
+					series,
+					this.effectivePollingConfig?.region,
+					existing?.native?.climateCapability === true,
+				)
+			) {
+				if (existing) {
+					const current = await this.getStateAsync(id);
+					if (!current || current.ack) {
+						await this.setStateAsync(id, { val: null, ack: true });
+					}
+				}
+				continue;
+			}
+			const common: ioBroker.StateCommon = {
+				name: getRuntimeName(key),
+				type: key === 'climateMode' ? 'string' : 'boolean',
+				role: key === 'climateMode' ? 'text' : 'switch',
+				read: true,
+				write: true,
+				...(key === 'climateMode'
+					? {
+							states: climateModes(series),
+						}
+					: {}),
+			};
+			await this.setObjectNotExistsAsync(id, { type: 'state', common, native: { climateCapability: true } });
+			const current = await this.getStateAsync(id);
+			if (!current || current.ack) {
+				const feedback = fresh ? climateControlFeedback(key, status, series) : null;
+				await this.setStateAsync(id, {
+					val:
+						key === 'climateMode' && typeof feedback === 'string' && !(feedback in climateModes(series))
+							? null
+							: feedback,
+					ack: true,
+				});
+			}
+		}
+	}
+
+	/** A paired-seat write may change both seats; do not reuse cached pre-command telemetry. */
+	private pairedSeatStatusPending(vin: string): boolean {
+		const time = this.pairedSeatCommandTimes.get(vin.toLowerCase());
+		if (time === undefined) {
+			return false;
+		}
+		const statusTime = this.lastClimateStatus?.get(vin.toLowerCase())?.status.statusTime;
+		return (
+			typeof statusTime !== 'number' ||
+			!Number.isFinite(statusTime) ||
+			statusTime <= time ||
+			statusTime * 1000 > Date.now()
+		);
+	}
+
+	private async executeClimateControl(
+		vehicle: SaicVehicle,
+		key: ClimateControl,
+		requested: ioBroker.StateValue,
+	): Promise<void> {
+		const vin = vehicle.vin;
+		const id = this.climateControlId(vin, key);
+		const attempt = this.commandFeedbackSequence.beginAttempt(vin);
+		const observation = this.lastClimateStatus?.get(vin.toLowerCase());
+		const feedback = (): ioBroker.StateValue => {
+			const latest = this.lastClimateStatus?.get(vin.toLowerCase());
+			const timestamp = latest?.status.statusTime;
+			const value =
+				latest &&
+				typeof timestamp === 'number' &&
+				Number.isFinite(timestamp) &&
+				timestamp * 1000 <= Date.now() &&
+				Date.now() - timestamp * 1000 <= 900_000
+					? climateControlFeedback(key, latest.status, vehicle.series)
+					: null;
+			return key === 'climateMode' && typeof value === 'string' && !(value in climateModes(vehicle.series))
+				? null
+				: value;
+		};
+		if (this.vehicleCommandsInProgress.has(vin)) {
+			await this.setLastCommandFeedback(vin, key, 'failed', attempt);
+			await this.setStateAsync(id, { val: feedback(), ack: true });
+			return;
+		}
+		this.vehicleCommandsInProgress.add(vin);
+		let sentPairedSeat = false;
+		try {
+			const existing = await this.getObjectAsync(id);
+			if (
+				existing?.native?.climateCapability !== true ||
+				!observation ||
+				Date.now() - observation.receivedAt > 900_000 ||
+				!supportsClimateControl(
+					key,
+					observation.status,
+					vehicle.series,
+					this.effectivePollingConfig?.region,
+					existing?.native?.climateCapability === true,
+				)
+			) {
+				throw new Error('Climate capability or current status not confirmed');
+			}
+			if (
+				typeof observation.status.statusTime !== 'number' ||
+				!Number.isFinite(observation.status.statusTime) ||
+				Date.now() - observation.status.statusTime * 1000 > 900_000 ||
+				observation.status.statusTime * 1000 > Date.now()
+			) {
+				throw new Error('Climate status is too old');
+			}
+			const pairedSeat =
+				climateProfile(vehicle.series) === 'EH32' &&
+				(key === 'frontLeftSeatSwitch' || key === 'frontRightSeatSwitch');
+			if (pairedSeat && this.pairedSeatStatusPending(vin)) {
+				throw new Error('Waiting for newer vehicle status after paired seat heating command');
+			}
+			if (requested !== null && feedback() === requested) {
+				this.log.debug(`Climate command ${key} skipped: requested state is already reported by vehicle`);
+				return;
+			}
+			let index: number | undefined;
+			if (key === 'climateMode' || key === 'airConditioning') {
+				const temp = (await this.getStateAsync(this.vehicleCommandStatePath(vin, 'climateTemperature')))?.val;
+				index = climateTargetIndex(vehicle.series, temp);
+			}
+			const action = resolveClimateAction(key, requested, observation.status, vehicle.series, index);
+			if (!action || !this.client || !this.loginOptions) {
+				throw new Error('Unsupported or unavailable climate action');
+			}
+			await this.setLastCommandFeedback(vin, key, 'inProgress', attempt);
+			if (!this.accessToken || this.accessTokenExpiresAt <= Date.now() + 30_000) {
+				await this.authenticate();
+			}
+			sentPairedSeat = action.kind === 'frontSeats';
+			await this.client.sendClimateControl(
+				this.loginOptions,
+				this.accessToken!,
+				vin,
+				action,
+				this.abortController.signal,
+			);
+			await this.setLastCommandFeedback(vin, key, 'apiConfirmed', attempt);
+			this.triggerPostCommandRefresh(vin);
+		} catch (error) {
+			if (!this.stopping) {
+				await this.setLastCommandFeedback(vin, key, 'failed', attempt);
+				this.log.warn(
+					`Climate command ${key} failed: ${error instanceof Error ? error.message : 'Unknown command error'}`,
+				);
+			}
+		} finally {
+			if (sentPairedSeat) {
+				this.pairedSeatCommandTimes.set(vin.toLowerCase(), Math.floor(Date.now() / 1000));
+			}
+			this.vehicleCommandsInProgress.delete(vin);
+			if (!this.stopping) {
+				await this.setStateAsync(id, { val: feedback(), ack: true });
+			}
+		}
+	}
+
 	private async executeSeatHeating(
 		vin: string,
 		seat: 'driver' | 'passenger',
@@ -1936,13 +2291,20 @@ class MgSaic extends utils.Adapter {
 		this.vehicleCommandsInProgress.add(vin);
 		await this.setLastCommandFeedback(vin, levelCommandId, 'inProgress', attempt);
 		let apiAccepted = false;
+		let sentPairedSeat = false;
+		const vehicle = this.vehicles.find(item => item.vin.toLowerCase() === vin.toLowerCase());
+		const pairedSeat = climateProfile(vehicle?.series) === 'EH32';
 		try {
+			if (pairedSeat && this.pairedSeatStatusPending(vin)) {
+				throw new Error('Waiting for newer vehicle status after paired seat heating command');
+			}
 			if (!this.client || !this.loginOptions) {
 				throw new Error('SAIC client is not initialized');
 			}
 			if (!this.accessToken || this.accessTokenExpiresAt <= Date.now() + 30_000) {
 				await this.authenticate();
 			}
+			sentPairedSeat = pairedSeat;
 			await this.client.sendVehicleSeatHeating(
 				this.loginOptions,
 				this.accessToken!,
@@ -1961,11 +2323,17 @@ class MgSaic extends utils.Adapter {
 				if (!apiAccepted) {
 					await this.setLastCommandFeedback(vin, levelCommandId, 'failed', attempt);
 				}
-				await this.setStateAsync(stateId, { val: value, ack: true });
+				const observedLevel = this.lastClimateStatus?.get(vin.toLowerCase())?.status.basicVehicleStatus[
+					seat === 'driver' ? 'frontLeftSeatHeatLevel' : 'frontRightSeatHeatLevel'
+				];
+				await this.setStateAsync(stateId, { val: pairedSeat ? seatLevel(observedLevel) : value, ack: true });
 				const details = error instanceof Error ? error.message : 'Unknown command error';
 				this.log.warn(`SAIC ${seat} seat heating failed for ${vin}: ${details}`);
 			}
 		} finally {
+			if (sentPairedSeat) {
+				this.pairedSeatCommandTimes.set(vin.toLowerCase(), Math.floor(Date.now() / 1000));
+			}
 			this.vehicleCommandsInProgress.delete(vin);
 		}
 	}
@@ -2103,6 +2471,20 @@ class MgSaic extends utils.Adapter {
 			if (!this.client || !this.loginOptions) {
 				throw new Error('SAIC client is not initialized');
 			}
+			if (isAccessCommand(command)) {
+				const vehicle = this.vehicles.find(item => item.vin.toLowerCase() === vin.toLowerCase());
+				const setting = command === 'closeBoot' ? 'powerTailgateEnabled' : 'windowControlEnabled';
+				const enabled = await this.getStateAsync(
+					`vehicles.${this.getVehicleObjectId(vin)}.commands.access.${setting}`,
+				);
+				if (
+					!supportsAccessCommands(this.effectivePollingConfig?.region, vehicle?.series) ||
+					enabled?.val !== true ||
+					enabled.ack !== true
+				) {
+					throw new Error('Remote access command not enabled for this verified vehicle model');
+				}
+			}
 			if (!this.accessToken || this.accessTokenExpiresAt <= Date.now() + 30_000) {
 				await this.authenticate();
 			}
@@ -2114,6 +2496,17 @@ class MgSaic extends utils.Adapter {
 				this.abortController.signal,
 			);
 			await this.setLastCommandFeedback(vin, command, 'apiConfirmed', attempt);
+			if (command === 'ventilateWindows' || command === 'openWindows' || command === 'closeWindows') {
+				if (command === 'ventilateWindows') {
+					this.ventilationObservations.set(vin.toLowerCase(), { requestedAt: Date.now(), sawOpen: false });
+				} else {
+					this.ventilationObservations.delete(vin.toLowerCase());
+				}
+				await this.setStateAsync(
+					`vehicles.${this.getVehicleObjectId(vin)}.status.access.ventilationRequested`,
+					{ val: command === 'ventilateWindows', ack: true },
+				).catch(() => this.log.warn('Could not update ventilation request indicator'));
+			}
 			this.triggerPostCommandRefresh(vin);
 			this.log.info(`SAIC ${command} command completed for ${vin}`);
 		} catch (error) {
@@ -2192,6 +2585,9 @@ class MgSaic extends utils.Adapter {
 		}
 		this.log.debug(`Writing ${Object.keys(values).length} values under ${statusId}`);
 		for (const [key, value] of Object.entries(values)) {
+			if (derivedAccessFieldNames.some(field => field.toLowerCase() === key.toLowerCase())) {
+				continue;
+			}
 			if (this.stopping) {
 				return;
 			}
@@ -2322,6 +2718,9 @@ class MgSaic extends utils.Adapter {
 				await this.markSocStaleUnlessFallback(vin);
 			}
 			await this.writeVehicleChargingObjects(vin, charging, series);
+			await this.recordTripCharging(vin, charging, series).catch(() =>
+				this.log.warn('Could not update charging trip statistics.'),
+			);
 			const resolvedElectricRange = resolveElectricRange(
 				series,
 				undefined,
@@ -2349,6 +2748,7 @@ class MgSaic extends utils.Adapter {
 	): Promise<void> {
 		await this.ensureVehicleChargingGroups(vin);
 		await this.ensureChargingDiagnosticStates(vin);
+		await this.writeBatteryHeatingStatus(vin, charging.chrgMgmtData);
 		const rootId = `vehicles.${this.getVehicleObjectId(vin)}.status.charging`;
 		const existingObjects = await this.getObjectListAsync({
 			startkey: `${this.namespace}.${rootId}.`,
@@ -2509,6 +2909,55 @@ class MgSaic extends utils.Adapter {
 		await this.delObjectAsync(`vehicles.${this.getVehicleObjectId(vin)}.charging`, { recursive: true });
 	}
 
+	private async writeBatteryHeatingStatus(vin: string, fields?: SaicChargingStatus['chrgMgmtData']): Promise<void> {
+		const base = `vehicles.${this.getVehicleObjectId(vin)}.status.charging.session`;
+		if (fields) {
+			this.batteryHeatingObservedAt.set(vin.toLowerCase(), Date.now());
+		} else {
+			this.batteryHeatingObservedAt.delete(vin.toLowerCase());
+		}
+		const raw = fields ? getChargingFieldValue(fields, 'bmsPTCHeatReqDspCmd') : undefined;
+		const reason = fields ? getChargingFieldValue(fields, 'bmsPTCHeatResp') : undefined;
+		for (const [field, value, type, role] of [
+			['batteryHeatingActive', batteryHeatingStatus(raw), 'boolean', 'indicator'],
+			[
+				'batteryHeatingStopReason',
+				typeof reason === 'number' && Number.isInteger(reason) && reason >= 0 && reason < 255 ? reason : null,
+				'number',
+				'value',
+			],
+		] as const) {
+			const id = `${base}.${field}`;
+			if (value === null && !(await this.getObjectAsync(id))) {
+				continue;
+			}
+			await this.setObjectNotExistsAsync(id, {
+				type: 'state',
+				common: {
+					name: getRuntimeName(field),
+					type,
+					role,
+					read: true,
+					write: false,
+					...(field === 'batteryHeatingStopReason'
+						? {
+								states: {
+									0: 'None',
+									2: 'Battery too low',
+									3: 'Stop condition',
+									4: 'Heating not needed',
+									5: 'Stop time reached',
+									7: 'System fault',
+								},
+							}
+						: {}),
+				},
+				native: {},
+			});
+			await this.setStateAsync(id, { val: value, ack: true });
+		}
+	}
+
 	private async ensureChargingDiagnosticStates(vin: string): Promise<void> {
 		const sessionId = `vehicles.${this.getVehicleObjectId(vin)}.status.charging.session`;
 		for (const field of ['bmsPackSOCDspRaw', 'bmsPackCrntRaw', 'bmsPackVolRaw']) {
@@ -2556,6 +3005,14 @@ class MgSaic extends utils.Adapter {
 		for (const id of stateIds) {
 			if (this.stopping) {
 				return;
+			}
+			if (/^vehicles\.[^.]+\.status\.trips\.tracker$/.test(id)) {
+				const saved = await this.getStateAsync(id);
+				await this.writeTripStatistics(
+					id.slice(0, -'.tracker'.length),
+					resetTripObservation(parseTripStatistics(saved?.ack ? saved.val : null)),
+					true,
+				);
 			}
 			if (!/^vehicles\.[^.]+\.status\.energy\.stateOfCharge$/.test(id)) {
 				continue;
@@ -2717,7 +3174,11 @@ class MgSaic extends utils.Adapter {
 
 	private async markStateOfChargeUnavailable(vin: string): Promise<void> {
 		await this.enqueueBatteryWork(vin, async () => {
+			await this.invalidateTripCharging(vin).catch(() =>
+				this.log.warn('Could not mark trip statistics unavailable.'),
+			);
 			await this.markSocStaleUnlessFallback(vin);
+			await this.writeBatteryHeatingStatus(vin);
 			const prefix = `vehicles.${this.getVehicleObjectId(vin)}.status.charging.session.`;
 			const fullPrefix = `${this.namespace}.${prefix}`;
 			const objects = await this.getObjectListAsync({ startkey: fullPrefix, endkey: `${fullPrefix}\u9999` });
@@ -3155,17 +3616,134 @@ class MgSaic extends utils.Adapter {
 		return isPowerSavingStatusNotOlder(status.statusTime, this.lastCanonicalStatusTimes.get(vin), now);
 	}
 
+	private async tripTracker(vin: string): Promise<{ root: string; state: TripStatistics }> {
+		const root = `vehicles.${this.getVehicleObjectId(vin)}.status.trips`;
+		await this.setObjectNotExistsAsync(root, {
+			type: 'channel',
+			common: { name: tripStatisticsName('trips') },
+			native: {},
+		});
+		await this.setObjectNotExistsAsync(`${root}.tracker`, {
+			type: 'state',
+			common: {
+				name: tripStatisticsName('tracker'),
+				type: 'string',
+				role: 'json',
+				read: true,
+				write: false,
+				expert: true,
+			},
+			native: {},
+		});
+		const state = await this.getStateAsync(`${root}.tracker`);
+		return { root, state: parseTripStatistics(state?.ack ? state.val : null) };
+	}
+
+	private async recordTripCharging(vin: string, charging: SaicChargingStatus, series?: string): Promise<void> {
+		if (this.stopping) {
+			return;
+		}
+		const { root, state } = await this.tripTracker(vin);
+		const next = observeTripCharging(state, charging, series, Date.now());
+		await this.writeTripStatistics(root, next);
+	}
+
+	private async invalidateTripCharging(vin: string): Promise<void> {
+		if (this.stopping) {
+			return;
+		}
+		const { root, state } = await this.tripTracker(vin);
+		const next = {
+			...state,
+			charge: null,
+			previous: state.previous ? { ...state.previous, counters: null, soc: null } : null,
+			open: state.open ? { ...state.open, counters: null, soc: null } : null,
+			split: null,
+		};
+		await this.writeTripStatistics(root, next);
+	}
+
+	private async recordTripStatus(vin: string, status: SaicVehicleStatus): Promise<void> {
+		if (this.stopping) {
+			return;
+		}
+		const { root, state } = await this.tripTracker(vin);
+		const key = vin.toLowerCase();
+		const ids = this.batteryStateIds.get(key);
+		const capacity = ids ? (await this.getStateAsync(ids.net))?.val : null;
+		const vehicle = this.vehicles.find(item => item.vin.toLowerCase() === key);
+		const next = observeTripStatus(
+			state,
+			status,
+			Date.now(),
+			typeof capacity === 'number' && Number.isFinite(capacity) && capacity > 0 ? capacity : null,
+			tripFuelTankLitres(vehicle?.series, this.effectivePollingConfig?.region),
+		);
+		await this.writeTripStatistics(root, next, next === state && !state.charge);
+	}
+
+	private async writeTripStatistics(root: string, state: TripStatistics, forceStale = false): Promise<void> {
+		const metadata: Record<string, [string, string?]> = {
+			lastTripDistance: ['value.distance', 'km'],
+			lastTripEfficiency: ['value', 'km/kWh'],
+			lastTripFuelEconomy: ['value', 'L/100 km'],
+			lastTripStart: ['date'],
+			lastTripEnd: ['date'],
+			efficiencySinceLastCharge: ['value', 'km/kWh'],
+			drivingEfficiencySinceLastCharge: ['value', 'km/kWh'],
+			parkedEnergySinceLastCharge: ['value.energy', 'kWh'],
+			sinceChargeUpdatedAt: ['date'],
+			sinceChargeStale: ['indicator'],
+		};
+		await this.setStateAsync(`${root}.tracker`, { val: JSON.stringify(state), ack: true });
+		for (const [field, value] of Object.entries(tripStatisticsValues(state, forceStale ? 0 : Date.now()))) {
+			if (this.stopping) {
+				return;
+			}
+			const [role, unit] = metadata[field];
+			const common: ioBroker.StateCommon = {
+				name: tripStatisticsName(field),
+				type: typeof value === 'boolean' ? 'boolean' : 'number',
+				role,
+				read: true,
+				write: false,
+				...(unit ? { unit } : {}),
+			};
+			const id = `${root}.${field}`;
+			await this.setObjectNotExistsAsync(id, { type: 'state', common, native: {} });
+			await this.setStateAsync(id, { val: value, ack: true });
+		}
+	}
+
 	private async createCanonicalVehicleStatusObjects(
 		vin: string,
 		status: SaicVehicleStatus,
 		source: 'live' | 'cached',
+		originalTripStatus: SaicVehicleStatus = status,
 	): Promise<void> {
 		if (this.stopping || !isVehicleStatusNotOlder(status.statusTime, this.lastCanonicalStatusTimes.get(vin))) {
 			return;
 		}
 		await this.createVehicleStatusObjects(vin, status);
 		if (!this.stopping) {
+			await this.updateAccessStatus(vin, status);
+			await this.writeClimateControls(vin, status);
+		}
+		if (!this.stopping) {
 			await this.updateSocFromStatus(vin, status);
+		}
+		// Cached status is frequently published before charging and live status in power-saving polling.
+		// Only count the live, original report; cache-only periods cannot be reconstructed.
+		if (!this.stopping) {
+			await this.enqueueBatteryWork(vin, async () => {
+				if (source === 'live') {
+					await this.recordTripStatus(vin, originalTripStatus);
+				} else {
+					// Refresh freshness without recording a trip observation or consuming a pending charge sample.
+					const { root, state } = await this.tripTracker(vin);
+					await this.writeTripStatistics(root, state);
+				}
+			}).catch(() => this.log.warn('Could not update trip statistics.'));
 		}
 		if (this.stopping) {
 			return;
@@ -3237,6 +3815,9 @@ class MgSaic extends utils.Adapter {
 		await this.delObjectAsync(`${deviceId}.name`);
 		await this.ensureVehicleChargingGroups(vehicle.vin);
 		await this.ensureBatteryCapacityStates(vehicle);
+		await this.tripTracker(vehicle.vin)
+			.then(({ root, state }) => this.writeTripStatistics(root, resetTripObservation(state), true))
+			.catch(() => this.log.warn('Could not initialize trip statistics.'));
 		const commandsId = `${deviceId}.commands`;
 		await this.setObjectNotExistsAsync(commandsId, {
 			type: 'channel',
@@ -3290,7 +3871,14 @@ class MgSaic extends utils.Adapter {
 		if (!lastCommandSucceededState || typeof lastCommandSucceededState.val !== 'boolean') {
 			await this.setStateAsync(lastCommandSucceededId, { val: false, ack: true });
 		}
+		await this.ensureAccessStates(vehicle);
 		for (const command of vehicleCommands) {
+			if (
+				isAccessCommand(command.id) &&
+				!supportsAccessCommands(this.effectivePollingConfig?.region, vehicle.series)
+			) {
+				continue;
+			}
 			const commandId = this.vehicleCommandStatePath(vehicle.vin, command.id);
 			await this.setObjectNotExistsAsync(commandId, {
 				type: 'state',
@@ -3508,6 +4096,168 @@ class MgSaic extends utils.Adapter {
 			await this.setStateAsync(`${deviceId}.${key}`, { val: value, ack: true });
 		}
 		await this.createVehiclePollingObjects(vehicle.vin);
+	}
+
+	private async ensureAccessStates(vehicle: SaicVehicle): Promise<void> {
+		const root = `vehicles.${this.getVehicleObjectId(vehicle.vin)}`;
+		for (const group of ['status', 'status.tires']) {
+			await this.setObjectNotExistsAsync(`${root}.${group}`, {
+				type: 'channel',
+				common: { name: getRuntimeName(group === 'status' ? 'currentStatus' : 'tires') },
+				native: {},
+			});
+		}
+		const ensure = async (
+			id: string,
+			common: ioBroker.StateCommon,
+			initial: ioBroker.StateValue,
+			reset = false,
+		): Promise<void> => {
+			await this.setObjectNotExistsAsync(id, { type: 'state', common, native: {} });
+			if (reset || !(await this.getStateAsync(id))) {
+				await this.setStateAsync(id, { val: initial, ack: true });
+			}
+		};
+		await ensure(
+			`${root}.status.tires.tyrePressureLowThreshold`,
+			{
+				name: getRuntimeName('tyrePressureLowThreshold'),
+				role: 'level',
+				type: 'number',
+				read: true,
+				write: true,
+				unit: 'bar',
+				min: 0.1,
+				max: 8,
+				def: defaultTyreThreshold,
+			},
+			defaultTyreThreshold,
+		);
+		const thresholdId = `${root}.status.tires.tyrePressureLowThreshold`;
+		const configured = await this.getStateAsync(thresholdId);
+		const threshold = configured?.ack && validTyreThreshold(configured.val) ? configured.val : defaultTyreThreshold;
+		this.tyreThresholds.set(vehicle.vin.toLowerCase(), threshold);
+		if (!configured?.ack || configured.val !== threshold) {
+			await this.setStateAsync(thresholdId, { val: threshold, ack: true });
+		}
+		await ensure(
+			`${root}.status.tires.tyrePressureLow`,
+			{ name: getRuntimeName('tyrePressureLow'), role: 'indicator', type: 'boolean', read: true, write: false },
+			null,
+			true,
+		);
+		await ensure(
+			`${root}.status.tires.tyrePressureLowWheels`,
+			{ name: getRuntimeName('tyrePressureLowWheels'), role: 'json', type: 'string', read: true, write: false },
+			null,
+			true,
+		);
+		this.subscribeStates(`${root}.status.tires.tyrePressureLowThreshold`);
+		if (!supportsAccessCommands(this.effectivePollingConfig?.region, vehicle.series)) {
+			return;
+		}
+		for (const setting of ['windowControlEnabled', 'powerTailgateEnabled']) {
+			await ensure(
+				`${root}.commands.access.${setting}`,
+				{ name: getRuntimeName(setting), role: 'switch', type: 'boolean', read: true, write: true, def: false },
+				false,
+			);
+			const id = `${root}.commands.access.${setting}`;
+			const stored = await this.getStateAsync(id);
+			if (!stored?.ack || typeof stored.val !== 'boolean') {
+				await this.setStateAsync(id, { val: false, ack: true });
+			}
+		}
+		await this.setObjectNotExistsAsync(`${root}.status.access`, {
+			type: 'channel',
+			common: { name: getRuntimeName('access') },
+			native: {},
+		});
+		await ensure(
+			`${root}.status.access.ventilationRequested`,
+			{
+				name: getRuntimeName('ventilationRequested'),
+				role: 'indicator',
+				type: 'boolean',
+				read: true,
+				write: false,
+			},
+			null,
+			true,
+		);
+	}
+
+	private async handleAccessSetting(vehicle: SaicVehicle, id: string, state: ioBroker.State): Promise<void> {
+		if (id.endsWith('.tyrePressureLowThreshold')) {
+			const key = vehicle.vin.toLowerCase();
+			const value = validTyreThreshold(state.val)
+				? state.val
+				: (this.tyreThresholds.get(key) ?? defaultTyreThreshold);
+			this.tyreThresholds.set(key, value);
+			await this.setStateAsync(id, { val: value, ack: true });
+			const status = this.tyreStatusSnapshots.get(vehicle.vin.toLowerCase());
+			if (status) {
+				await this.updateTyreWarning(vehicle.vin);
+			}
+			return;
+		}
+		const enabled =
+			supportsAccessCommands(this.effectivePollingConfig?.region, vehicle.series) && state.val === true;
+		await this.setStateAsync(id, { val: enabled, ack: true });
+	}
+
+	private async updateTyreWarning(vin: string): Promise<void> {
+		const key = vin.toLowerCase();
+		const previous = this.tyreWork.get(key) ?? Promise.resolve();
+		const work = previous.catch(() => undefined).then(() => this.writeTyreWarning(vin));
+		this.tyreWork.set(key, work);
+		try {
+			await work;
+		} finally {
+			if (this.tyreWork.get(key) === work) {
+				this.tyreWork.delete(key);
+			}
+		}
+	}
+
+	private async writeTyreWarning(vin: string): Promise<void> {
+		const status = this.tyreStatusSnapshots.get(vin.toLowerCase());
+		if (this.stopping || !status) {
+			return;
+		}
+		const root = `vehicles.${this.getVehicleObjectId(vin)}.status.tires`;
+		const configured = this.tyreThresholds.get(vin.toLowerCase());
+		const series = this.vehicles.find(item => item.vin.toLowerCase() === vin.toLowerCase())?.series;
+		const warning = tyrePressureWarning(
+			status.basicVehicleStatus,
+			validTyreThreshold(configured) ? configured : defaultTyreThreshold,
+			series,
+		);
+		await this.setStateAsync(`${root}.tyrePressureLow`, { val: warning.low, ack: true });
+		await this.setStateAsync(`${root}.tyrePressureLowWheels`, {
+			val: warning.wheels === null ? null : JSON.stringify(warning.wheels),
+			ack: true,
+		});
+	}
+
+	private async updateAccessStatus(vin: string, status: SaicVehicleStatus): Promise<void> {
+		const key = vin.toLowerCase();
+		this.tyreStatusSnapshots.set(key, status);
+		await this.updateTyreWarning(vin);
+		const observation = this.ventilationObservations.get(key);
+		if (!observation) {
+			return;
+		}
+		const updated = observeVentilation(observation, status.basicVehicleStatus, status.statusTime);
+		if (updated) {
+			this.ventilationObservations.set(key, updated);
+		} else {
+			this.ventilationObservations.delete(key);
+			await this.setStateAsync(`vehicles.${this.getVehicleObjectId(vin)}.status.access.ventilationRequested`, {
+				val: false,
+				ack: true,
+			});
+		}
 	}
 
 	private async createVehiclePollingObjects(vin: string): Promise<void> {
