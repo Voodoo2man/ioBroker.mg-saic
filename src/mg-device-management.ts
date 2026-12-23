@@ -244,7 +244,8 @@ export class MgDeviceManagement extends DeviceManagement {
 			// A server-side confirmation cannot be bypassed by ignoring a frontend-only flag.
 			actions.push({
 				id: path,
-				icon: path.includes('Stop') ? 'stop' : 'play',
+				title: entry.object.common.name,
+				variant: 'outlined',
 				description: entry.object.common.name,
 				needsConnection: true,
 				handler: async (deviceId, context) => {
@@ -261,8 +262,8 @@ export class MgDeviceManagement extends DeviceManagement {
 					}
 					if (
 						!(await context.showConfirmation({
-							en: 'Send this vehicle command?',
-							de: 'Diesen Fahrzeugbefehl senden?',
+							en: `Send vehicle command: ${typeof entry.object.common.name === 'string' ? entry.object.common.name : entry.object.common.name.en}?`,
+							de: `Fahrzeugbefehl senden: ${typeof entry.object.common.name === 'string' ? entry.object.common.name : (entry.object.common.name.de ?? entry.object.common.name.en)}?`,
 						}))
 					) {
 						return { refresh: 'none' };
@@ -285,6 +286,35 @@ export class MgDeviceManagement extends DeviceManagement {
 				},
 			});
 		}
+		const indicators: NonNullable<DeviceInfo<string>['indicators']> = [];
+		for (const [field, icon] of [
+			['status.energy.stateOfCharge', 'battery'],
+			['status.energy.fuelRangeElec', 'fa-road'],
+			['status.charging.session.realtimePower', 'batteryCharging'],
+			['polling.vehicleState', 'info'],
+		] as const) {
+			const entry = objects.get(field.toLowerCase());
+			if (entry?.object.common.read) {
+				indicators.push({
+					id: field,
+					icon,
+					value: { stateId: entry.id },
+					showValue: true,
+					unit: entry.object.common.unit,
+					tooltip: entry.object.common.name,
+				});
+			}
+		}
+		const stale = objects.get('status.energy.stateofchargestale');
+		if (stale?.object.common.read) {
+			indicators.push({
+				id: 'socStale',
+				icon: 'batteryAlert',
+				color: 'warning',
+				value: { stateId: stale.id },
+				tooltip: stale.object.common.name,
+			});
+		}
 		return {
 			id,
 			name: vehicle.name ||
@@ -293,6 +323,7 @@ export class MgDeviceManagement extends DeviceManagement {
 			model: vehicle.modelName,
 			connectionType: 'other',
 			status: await this.getDeviceStatus(id),
+			indicators,
 			controls,
 			actions,
 		};
