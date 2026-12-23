@@ -80,19 +80,6 @@
     "dom-compare-temp": {
       "xmldom": "npm:@xmldom/xmldom@0.9.12"
     },
-    "@iobroker/dev-server": {
-      "@iobroker/testing": {
-        "mocha": {
-          "serialize-javascript": "7.1.5",
-          "diff": "8.0.3",
-          "glob": "14.0.7",
-          "minimatch": "11.0.10"
-        },
-        "@alcalzone/esbuild-register": {
-          "esbuild": "0.25.12"
-        }
-      }
-    },
     "engine.io-client": {
       "ws": "8.23.1"
     },
