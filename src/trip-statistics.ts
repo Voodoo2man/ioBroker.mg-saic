@@ -240,7 +240,12 @@ export function observeTripStatus(
 			split = null;
 		}
 	}
-	if (open && prev?.counters && current.counters && !delta) {
+	const inconsistentDistance =
+		connected && delta !== null && Math.abs(delta.km - (current.odometer - prev.odometer)) > 1;
+	if (inconsistentDistance) {
+		split = null;
+	}
+	if (open && ((prev?.counters && current.counters && !delta) || inconsistentDistance)) {
 		open = { ...open, counters: null };
 	}
 	if (open && (!charge || current.charging)) {

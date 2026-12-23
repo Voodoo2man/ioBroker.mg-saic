@@ -91,6 +91,35 @@ describe('Trip statistics', () => {
 			drivingEfficiencySinceLastCharge: null,
 		});
 	});
+	it('rejects counter distance inconsistent with the odometer during an active interval', () => {
+		let state = sample(emptyTripStatistics(), 0, 0, 0, 0);
+		state = sample(state, 60, 2, 1, 0.2);
+		const at = now + 90000;
+		state = observeTripCharging(
+			state,
+			{
+				chrgMgmtData: { bmsChrgSts: 0, bmsPackSOCDsp: 700 },
+				rvsChargeStatus: { mileageSinceLastCharge: 100, powerUsageSinceLastCharge: 10 },
+			},
+			'EH32',
+			at,
+		);
+		state = observeTripStatus(
+			state,
+			{ statusTime: at / 1000, basicVehicleStatus: { powerMode: 2, mileage: 10020 } },
+			at,
+			60,
+			36,
+		);
+		// Odometer eventually catches up to the inconsistent counter, so just comparing endpoints would miss it.
+		state = sample(state, 120, 0, 10, 2);
+		expect(tripStatisticsValues(state, now + 120000)).to.include({
+			lastTripDistance: 10,
+			lastTripEfficiency: null,
+			drivingEfficiencySinceLastCharge: null,
+			parkedEnergySinceLastCharge: null,
+		});
+	});
 	it('retains distance but invalidates electric efficiency after a charging observation gap', () => {
 		let state = sample(emptyTripStatistics(), 0, 0, 0, 0);
 		state = sample(state, 60, 2, 1, 0.2);
