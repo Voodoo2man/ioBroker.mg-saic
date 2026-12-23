@@ -1,6 +1,7 @@
 import * as utils from '@iobroker/adapter-core';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
 import {
 	DEFAULT_POLL_INTERVAL_SECONDS,
 	MAX_POLL_INTERVAL_SECONDS,
@@ -89,7 +90,14 @@ import {
 	validBatteryCapacityOverride,
 	validBatteryCapacityOverrides,
 } from './battery-capacity';
-import { resolveStateOfCharge } from './state-of-charge';
+import {
+	resolveStateOfCharge,
+	resolveStatusSoc,
+	restoreSocReading,
+	SOC_MAX_AGE_MS,
+	supportsStatusSoc,
+	type StateOfChargeReading,
+} from './state-of-charge';
 import { getBatteryProfileCandidates } from './battery-profiles';
 
 const chargingGroups = [
@@ -328,6 +336,8 @@ class MgSaic extends utils.Adapter {
 	private readonly batteryNetCapacityOverrides = new Map<string, number>();
 	private readonly batteryRawValues = new Map<string, unknown>();
 	private readonly batterySocValues = new Map<string, number | null>();
+	private readonly lastSocReadings = new Map<string, StateOfChargeReading>();
+	private readonly socReadThisCycle = new Set<string>();
 	private readonly vehicleElectricRanges = new Map<string, number>();
 	private readonly batteryWork = new Map<string, Promise<void>>();
 	private readonly batteryResolutionLogs = new Map<string, string>();
@@ -412,6 +422,7 @@ class MgSaic extends utils.Adapter {
 			return;
 		}
 		await this.setState('info.connection', false, true);
+		await this.markPersistedSocStale().catch(() => this.log.warn('Could not mark persisted SoC stale at startup.'));
 		await this.setState('info.backend', config.region?.trim() || 'not configured', true);
 		if (!(await this.clearDeprecatedCredentials())) {
 			const message = 'Could not clear deprecated iSmart login values from the adapter configuration';
@@ -977,6 +988,10 @@ class MgSaic extends utils.Adapter {
 		} catch (error) {
 			if (!this.stopping) {
 				this.loginHealth.finish(attempt, Date.now(), error);
+				this.accessTokenExpiresAt = 0; // Retry authentication on the next poll; do not discard the token needed to enter polling.
+				await this.setState('info.connection', false, true).catch(() =>
+					this.log.warn('Could not update connection status after authentication failed.'),
+				);
 			}
 			throw error;
 		}
@@ -1053,6 +1068,9 @@ class MgSaic extends utils.Adapter {
 				const manualRefresh = this.manualRefreshPending;
 				this.manualRefreshPending = false;
 				for (const vehicle of this.vehicles) {
+					await this.beginSocCycle(vehicle.vin);
+				}
+				for (const vehicle of this.vehicles) {
 					if (this.stopping || this.isPowerSavingMode() || modeGeneration !== this.pollingModeGeneration) {
 						break;
 					}
@@ -1066,6 +1084,11 @@ class MgSaic extends utils.Adapter {
 							const details = error instanceof Error ? error.message : 'Unknown authentication error';
 							statusErrors.push(`SAIC re-authentication failed: ${details}`);
 							await this.setState('info.connection', false, true);
+							for (const item of this.vehicles) {
+								await this.markSocIfNoObservation(item.vin).catch(() =>
+									this.log.debug('Could not mark stale SoC.'),
+								);
+							}
 							break;
 						}
 					}
@@ -1226,6 +1249,10 @@ class MgSaic extends utils.Adapter {
 							);
 							this.pollingCoordinator.recordCacheFetchSuccess(vehicle.vin, Date.now());
 							await this.updateVehiclePollingDiagnostics(vehicle.vin);
+							// Reuse this already requested status solely with its own vehicle timestamp.
+							if (!this.stopping) {
+								await this.updateSocFromStatus(vehicle.vin, cachedStatus);
+							}
 							const cachedMileage = cachedStatus.basicVehicleStatus.mileage;
 							const mileage = resolveOdometerValue(undefined, cachedMileage);
 							if (mileage !== undefined) {
@@ -1319,6 +1346,7 @@ class MgSaic extends utils.Adapter {
 					) {
 						break;
 					}
+					await this.beginSocCycle(vehicle.vin);
 					const commandRefresh = this.pendingCommandRefreshVins.delete(vehicle.vin);
 					let progress = this.pollingCoordinator.get(vehicle.vin);
 					if (!progress) {
@@ -1402,6 +1430,9 @@ class MgSaic extends utils.Adapter {
 							statusErrors.push(`Cached vehicle status request failed for ${vehicle.vin}: ${details}`);
 							this.log.debug(`Could not retrieve cached status for ${vehicle.vin}: ${details}`);
 							await this.recordPollingError(`Cache request failed for ${vehicle.vin}: ${details}`);
+							await this.markSocIfNoObservation(vehicle.vin).catch(() =>
+								this.log.debug('Could not mark stale SoC.'),
+							);
 						} finally {
 							this.pollingCoordinator.finishCacheCycle(vehicle.vin, Date.now(), this.pollingSettings());
 							await this.updateVehiclePollingDiagnostics(vehicle.vin);
@@ -1469,12 +1500,12 @@ class MgSaic extends utils.Adapter {
 									this.pollingCoordinator.recordChargingSuccess(vehicle.vin, Date.now());
 									await this.createVehicleChargingObjects(vehicle.vin, charging, vehicle.series);
 								},
-								onChargingError: error => {
+								onChargingError: async error => {
 									if (this.stopping || (!manualRefresh && generation !== this.pollingGeneration)) {
 										return;
 									}
-									void this.markStateOfChargeUnavailable(vehicle.vin).catch(() =>
-										this.log.debug('Could not clear unavailable state-of-charge data.'),
+									await this.markStateOfChargeUnavailable(vehicle.vin).catch(() =>
+										this.log.debug('Could not mark unavailable state-of-charge data.'),
 									);
 									const details =
 										error instanceof Error ? error.message : 'Unknown charging data error';
@@ -1539,6 +1570,9 @@ class MgSaic extends utils.Adapter {
 							this.pollingCoordinator.recordLiveFailure(vehicle.vin, Date.now(), this.pollingSettings());
 							this.log.debug(`Could not retrieve live status for ${vehicle.vin}: ${details}`);
 							await this.recordPollingError(`Live request failed for ${vehicle.vin}: ${details}`);
+							await this.markSocIfNoObservation(vehicle.vin).catch(() =>
+								this.log.debug('Could not mark stale SoC.'),
+							);
 						}
 					}
 					if (liveSucceeded) {
@@ -1633,7 +1667,9 @@ class MgSaic extends utils.Adapter {
 		);
 		if (settingAction && settingVehicle) {
 			if (state.val === true) {
-				void this.executeVehicleSetting(settingVehicle.vin, settingAction.id);
+				void this.executeVehicleSetting(settingVehicle.vin, settingAction.id).catch(() =>
+					this.log.error('Could not complete vehicle setting state handling.'),
+				);
 			}
 			return;
 		}
@@ -1657,7 +1693,9 @@ class MgSaic extends utils.Adapter {
 			.find(({ vin, stateId }) => eventId === `${this.namespace}.${this.vehicleCommandStatePath(vin, stateId)}`);
 		if (seatHeating) {
 			const seat = seatHeating.stateId === 'driverSeatHeatLevel' ? 'driver' : 'passenger';
-			void this.executeSeatHeating(seatHeating.vin, seat, state.val);
+			void this.executeSeatHeating(seatHeating.vin, seat, state.val).catch(() =>
+				this.log.error('Could not complete seat heating state handling.'),
+			);
 			return;
 		}
 		if (state.val !== true) {
@@ -1675,7 +1713,9 @@ class MgSaic extends utils.Adapter {
 		if (!commandEntry || !vehicle) {
 			return;
 		}
-		void this.executeVehicleCommand(vehicle.vin, commandEntry.id);
+		void this.executeVehicleCommand(vehicle.vin, commandEntry.id).catch(() =>
+			this.log.error('Could not complete vehicle command state handling.'),
+		);
 	}
 
 	private async acknowledgeSettingEdit(stateId: string, value: ioBroker.StateValue): Promise<void> {
@@ -1736,9 +1776,15 @@ class MgSaic extends utils.Adapter {
 	}
 
 	private async writePendingSettingEditsFile(serialized: string): Promise<void> {
-		const directory = utils.getAbsoluteInstanceDataDir(this);
-		await mkdir(directory, { recursive: true });
-		await writeFile(this.getPendingSettingEditsFilePath(), serialized, 'utf8');
+		const target = this.getPendingSettingEditsFilePath();
+		await mkdir(dirname(target), { recursive: true });
+		const temporary = `${target}.${randomUUID()}.tmp`;
+		try {
+			await writeFile(temporary, serialized, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+			await rename(temporary, target);
+		} finally {
+			await rm(temporary, { force: true }).catch(() => undefined);
+		}
 	}
 
 	private getPendingSettingEditsFilePath(): string {
@@ -2266,9 +2312,15 @@ class MgSaic extends utils.Adapter {
 				this.vehicleElectricRanges.set(vin.toLowerCase(), imcuRange);
 			}
 			this.batteryRawValues.set(vin.toLowerCase(), rawCapacity);
-			this.batterySocValues.set(vin.toLowerCase(), socResolution.stateOfCharge);
-			await this.ensureVehicleEnergyStates(vin);
-			await this.writeStateOfCharge(vin, socResolution.stateOfCharge, socResolution.source, receivedAt);
+			if (socResolution.stateOfCharge !== null) {
+				await this.acceptSocReading(vin, {
+					value: socResolution.stateOfCharge,
+					source: 'bmsPackSOCDsp',
+					updatedAt: receivedAt,
+				});
+			} else {
+				await this.markSocStaleUnlessFallback(vin);
+			}
 			await this.writeVehicleChargingObjects(vin, charging, series);
 			const resolvedElectricRange = resolveElectricRange(
 				series,
@@ -2491,6 +2543,45 @@ class MgSaic extends utils.Adapter {
 		}
 	}
 
+	// Invalidate previously confirmed SoC at startup even if credentials are missing or login fails.
+	// Keep the value and provenance; do not delete objects or wake vehicles.
+	private async markPersistedSocStale(): Promise<void> {
+		const prefix = `${this.namespace}.vehicles.`;
+		const objects = await this.getObjectListAsync({ startkey: prefix, endkey: `${prefix}\u9999` });
+		const stateIds = new Set(
+			objects.rows
+				.filter(row => row.value.type === 'state' && row.id.startsWith(prefix))
+				.map(row => row.id.slice(this.namespace.length + 1)),
+		);
+		for (const id of stateIds) {
+			if (this.stopping) {
+				return;
+			}
+			if (!/^vehicles\.[^.]+\.status\.energy\.stateOfCharge$/.test(id)) {
+				continue;
+			}
+			const staleId = `${id}Stale`;
+			const common: ioBroker.StateCommon = {
+				name: getChargingFieldName('stateOfChargeStale'),
+				type: 'boolean',
+				role: 'indicator',
+				read: true,
+				write: false,
+			};
+			await this.setObjectNotExistsAsync(staleId, { type: 'state', common, native: {} });
+			await this.setStateAsync(staleId, { val: true, ack: true });
+			const energyPrefix = `${id.slice(0, -'energy.stateOfCharge'.length)}charging.statistics.`;
+			const energyId = [...stateIds].find(
+				candidate =>
+					candidate.startsWith(energyPrefix) &&
+					candidate.slice(energyPrefix.length).toLowerCase() === 'batteryavailableenergy',
+			);
+			if (energyId) {
+				await this.setStateAsync(energyId, { val: null, ack: true });
+			}
+		}
+	}
+
 	private async ensureVehicleEnergyStates(vin: string): Promise<void> {
 		const statusId = `vehicles.${this.getVehicleObjectId(vin)}.status`;
 		const energyId = `${statusId}.energy`;
@@ -2509,6 +2600,7 @@ class MgSaic extends utils.Adapter {
 			['stateOfCharge', 'number', 'value.battery'],
 			['stateOfChargeSource', 'string', 'text'],
 			['stateOfChargeUpdatedAt', 'number', 'date'],
+			['stateOfChargeStale', 'boolean', 'indicator'],
 		] as const) {
 			const id = `${energyId}.${field}`;
 			const common: ioBroker.StateCommon = {
@@ -2526,21 +2618,106 @@ class MgSaic extends utils.Adapter {
 
 	private async writeStateOfCharge(
 		vin: string,
-		value: number | null,
-		source: string,
-		updatedAt: number | null,
+		reading: StateOfChargeReading | undefined,
+		stale: boolean,
 	): Promise<void> {
 		await this.ensureVehicleEnergyStates(vin);
 		const energyId = `vehicles.${this.getVehicleObjectId(vin)}.status.energy`;
-		await this.setStateAsync(`${energyId}.stateOfCharge`, { val: value, ack: true });
-		await this.setStateAsync(`${energyId}.stateOfChargeSource`, { val: source, ack: true });
-		await this.setStateAsync(`${energyId}.stateOfChargeUpdatedAt`, { val: updatedAt, ack: true });
+		await this.setStateAsync(`${energyId}.stateOfCharge`, { val: reading?.value ?? null, ack: true });
+		await this.setStateAsync(`${energyId}.stateOfChargeSource`, {
+			val: reading?.source ?? 'unavailable',
+			ack: true,
+		});
+		await this.setStateAsync(`${energyId}.stateOfChargeUpdatedAt`, { val: reading?.updatedAt ?? null, ack: true });
+		await this.setStateAsync(`${energyId}.stateOfChargeStale`, { val: stale, ack: true });
+		// Stale percentages remain visible but must not drive live energy estimates.
+		this.batterySocValues.set(vin.toLowerCase(), stale ? null : (reading?.value ?? null));
+	}
+
+	private async acceptSocReading(vin: string, reading: StateOfChargeReading): Promise<void> {
+		const key = vin.toLowerCase();
+		const previous = this.lastSocReadings.get(key);
+		if (previous && reading.updatedAt < previous.updatedAt) {
+			return;
+		}
+		this.lastSocReadings.set(key, reading);
+		this.socReadThisCycle.add(key);
+		await this.writeStateOfCharge(vin, reading, false);
+	}
+
+	private async beginSocCycle(vin: string): Promise<void> {
+		await this.enqueueBatteryWork(vin, async () => {
+			const key = vin.toLowerCase();
+			this.socReadThisCycle.delete(key);
+			const reading = this.lastSocReadings.get(key);
+			if (reading && Date.now() - reading.updatedAt > SOC_MAX_AGE_MS && this.batterySocValues.get(key) != null) {
+				await this.writeStateOfCharge(vin, reading, true);
+				await this.reconcileBatteryCapacity(vin);
+			}
+		});
+	}
+
+	private async markSocIfNoObservation(vin: string): Promise<void> {
+		await this.enqueueBatteryWork(vin, async () => {
+			const key = vin.toLowerCase();
+			if (this.stopping || this.socReadThisCycle.has(key) || this.batterySocValues.get(key) == null) {
+				return;
+			}
+			await this.writeStateOfCharge(vin, this.lastSocReadings.get(key), true);
+			await this.reconcileBatteryCapacity(vin);
+		});
+	}
+
+	private async markSocStaleUnlessFallback(vin: string): Promise<void> {
+		const key = vin.toLowerCase();
+		const previous = this.lastSocReadings.get(key);
+		if (
+			previous?.source === 'extendedData1' &&
+			this.socReadThisCycle.has(key) &&
+			Date.now() - previous.updatedAt <= SOC_MAX_AGE_MS
+		) {
+			return;
+		}
+		this.socReadThisCycle.delete(key);
+		await this.writeStateOfCharge(vin, previous, true);
+	}
+
+	private async updateSocFromStatus(vin: string, status: SaicVehicleStatus): Promise<void> {
+		const key = vin.toLowerCase();
+		const vehicle = this.vehicles.find(item => item.vin.toLowerCase() === key);
+		const region = this.effectivePollingConfig?.region;
+		if (!supportsStatusSoc(region, vehicle?.series)) {
+			return;
+		}
+		await this.enqueueBatteryWork(vin, async () => {
+			const previous = this.lastSocReadings.get(key);
+			if (previous?.source === 'bmsPackSOCDsp' && this.socReadThisCycle.has(key)) {
+				return; // A valid BMS reading from this cycle takes priority.
+			}
+			const reading = resolveStatusSoc(
+				getChargingFieldValue(status.basicVehicleStatus, 'extendedData1'),
+				status.statusTime,
+				region,
+				vehicle?.series,
+				Date.now(),
+			);
+			if (reading && (!previous || reading.updatedAt >= previous.updatedAt)) {
+				await this.acceptSocReading(
+					vin,
+					previous?.source === 'extendedData1' && previous.updatedAt === reading.updatedAt
+						? previous
+						: reading,
+				);
+			} else if (!this.socReadThisCycle.has(key)) {
+				await this.writeStateOfCharge(vin, previous, true);
+			}
+			await this.reconcileBatteryCapacity(vin);
+		});
 	}
 
 	private async markStateOfChargeUnavailable(vin: string): Promise<void> {
 		await this.enqueueBatteryWork(vin, async () => {
-			this.batterySocValues.set(vin.toLowerCase(), null);
-			await this.writeStateOfCharge(vin, null, 'unavailable', null);
+			await this.markSocStaleUnlessFallback(vin);
 			const prefix = `vehicles.${this.getVehicleObjectId(vin)}.status.charging.session.`;
 			const fullPrefix = `${this.namespace}.${prefix}`;
 			const objects = await this.getObjectListAsync({ startkey: fullPrefix, endkey: `${fullPrefix}\u9999` });
@@ -2765,9 +2942,29 @@ class MgSaic extends utils.Adapter {
 			await this.delObjectAsync(legacyCapacityId);
 		}
 		this.batteryRawValues.delete(key);
-		this.batterySocValues.set(key, null);
 		await this.ensureVehicleEnergyStates(vehicle.vin);
-		await this.writeStateOfCharge(vehicle.vin, null, 'unavailable', null);
+		const energyId = `vehicles.${this.getVehicleObjectId(vehicle.vin)}.status.energy`;
+		const [value, source, updatedAt] = await Promise.all(
+			['stateOfCharge', 'stateOfChargeSource', 'stateOfChargeUpdatedAt'].map(field =>
+				this.getStateAsync(`${energyId}.${field}`),
+			),
+		);
+		const restored =
+			value?.ack && source?.ack && updatedAt?.ack
+				? restoreSocReading(value.val, source.val, updatedAt.val, Date.now())
+				: undefined;
+		const reading =
+			restored?.source === 'extendedData1' &&
+			!supportsStatusSoc(this.effectivePollingConfig?.region, vehicle.series)
+				? undefined
+				: restored;
+		if (reading) {
+			this.lastSocReadings.set(key, reading);
+		} else {
+			this.lastSocReadings.delete(key);
+		}
+		this.socReadThisCycle.delete(key);
+		await this.writeStateOfCharge(vehicle.vin, reading, true);
 		await this.ensureChargingDiagnosticStates(vehicle.vin);
 		if (pendingCommit && !pendingCommit.ack) {
 			await this.handleBatteryCapacityPairCommit(vehicle.vin, pendingCommit);
@@ -2967,6 +3164,9 @@ class MgSaic extends utils.Adapter {
 			return;
 		}
 		await this.createVehicleStatusObjects(vin, status);
+		if (!this.stopping) {
+			await this.updateSocFromStatus(vin, status);
+		}
 		if (this.stopping) {
 			return;
 		}

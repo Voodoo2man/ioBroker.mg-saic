@@ -27,17 +27,16 @@ var import_vehicle_polling_policy = require("./vehicle-polling-policy");
 var import_saic_client = require("./saic-client");
 const AFTER_SHUTDOWN_SCHEDULING_CUSHION_MS = 1e3;
 async function executePowerSavingRequestCycle(plan, callbacks) {
-  var _a, _b;
   if (!plan.manualRefresh && !plan.commandRefresh && !plan.liveAllowed) {
     return { liveStarted: false, chargingStarted: false };
   }
-  await ((_a = callbacks.beforeRequests) == null ? void 0 : _a.call(callbacks));
+  await callbacks.beforeRequests?.();
   const chargingStarted = (plan.manualRefresh || !plan.commandRefresh && (plan.liveReason === "active" || plan.liveReason === "charging")) && callbacks.requestCharging !== void 0;
   if (chargingStarted && callbacks.requestCharging) {
     try {
       await callbacks.requestCharging();
     } catch (error) {
-      await ((_b = callbacks.onChargingError) == null ? void 0 : _b.call(callbacks, error));
+      await callbacks.onChargingError?.(error);
     }
   }
   return { liveStarted: true, chargingStarted, status: await callbacks.requestLive() };
@@ -49,9 +48,8 @@ async function requestPowerSavingLiveStatus(options) {
     canStartAttempt: options.canStartAttempt,
     onAttempt: options.onAttempt,
     onAttemptStarted: (attempt) => {
-      var _a;
       attemptsStarted += 1;
-      (_a = options.onAttemptStarted) == null ? void 0 : _a.call(options, attempt);
+      options.onAttemptStarted?.(attempt);
     }
   };
   try {
@@ -300,12 +298,11 @@ class PowerSavingPollingCoordinator {
   }
   /** Schedule cache and eligible live work after a completed cycle. */
   nextDueAt() {
-    var _a;
     let nextDue;
     for (const progress of this.vehicles.values()) {
       const cacheDue = progress.nextCacheAt;
       const liveDue = progress.nextLiveAt;
-      const effectiveLiveDue = liveDue === void 0 ? void 0 : Math.max(liveDue, (_a = progress.backoffUntil) != null ? _a : Number.NEGATIVE_INFINITY);
+      const effectiveLiveDue = liveDue === void 0 ? void 0 : Math.max(liveDue, progress.backoffUntil ?? Number.NEGATIVE_INFINITY);
       const vehicleDue = [cacheDue, effectiveLiveDue].filter((value) => value !== void 0);
       for (const dueAt of vehicleDue) {
         if (nextDue === void 0 || dueAt < nextDue) {
@@ -355,7 +352,6 @@ class PowerSavingPollingCoordinator {
     return Math.max(0, Math.floor((now - statusTime * 1e3) / 1e3));
   }
   recordStatus(vin, status, source, now, settings) {
-    var _a;
     const progress = this.require(vin);
     const activity = (0, import_vehicle_polling_policy.deriveVehicleActivity)({
       now,
@@ -370,7 +366,7 @@ class PowerSavingPollingCoordinator {
       afterShutdownGraceSeconds: settings.afterShutdownGraceSeconds
     });
     if (typeof status.statusTime === "number" && Number.isFinite(status.statusTime)) {
-      progress.statusTime = Math.max((_a = progress.statusTime) != null ? _a : Number.NEGATIVE_INFINITY, status.statusTime);
+      progress.statusTime = Math.max(progress.statusTime ?? Number.NEGATIVE_INFINITY, status.statusTime);
     }
     if (activity.statusTimeAdvanced) {
       const stateChanged = activity.state !== progress.state;

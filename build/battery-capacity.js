@@ -32,12 +32,8 @@ __export(battery_capacity_exports, {
 module.exports = __toCommonJS(battery_capacity_exports);
 var import_battery_profiles = require("./battery-profiles");
 function getRawBatteryCapacity(status) {
-  var _a;
-  const read = (fields) => {
-    var _a2;
-    return (_a2 = Object.entries(fields).find(([key]) => key.toLowerCase() === "totalbatterycapacity")) == null ? void 0 : _a2[1];
-  };
-  return (_a = read(status.rvsChargeStatus)) != null ? _a : read(status.chrgMgmtData);
+  const read = (fields) => Object.entries(fields).find(([key]) => key.toLowerCase() === "totalbatterycapacity")?.[1];
+  return read(status.rvsChargeStatus) ?? read(status.chrgMgmtData);
 }
 function validPositiveCapacity(value) {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
@@ -94,8 +90,8 @@ function resolveBatteryCapacity(vehicle, override, _rawApiValue, region) {
 }
 function resolveBatteryCapacities(vehicle, grossOverride, netOverride, _rawApiValue, region) {
   const profile = (0, import_battery_profiles.resolveBatteryProfile)(vehicle, void 0, region);
-  const gross = validPositiveCapacity(grossOverride) ? { capacityKwh: grossOverride, source: "manual" } : (profile == null ? void 0 : profile.basis) === "gross" && validPositiveCapacity(profile.capacityKwh) ? { capacityKwh: profile.capacityKwh, source: "profile" } : { capacityKwh: null, source: "unknown" };
-  const net = validPositiveCapacity(netOverride) ? { capacityKwh: netOverride, source: "manual" } : (profile == null ? void 0 : profile.basis) === "usable" && validPositiveCapacity(profile.capacityKwh) ? { capacityKwh: profile.capacityKwh, source: "profile" } : validPositiveCapacity(profile == null ? void 0 : profile.usableCapacityKwh) ? { capacityKwh: profile.usableCapacityKwh, source: "profile" } : { capacityKwh: null, source: "unknown" };
+  const gross = validPositiveCapacity(grossOverride) ? { capacityKwh: grossOverride, source: "manual" } : profile?.basis === "gross" && validPositiveCapacity(profile.capacityKwh) ? { capacityKwh: profile.capacityKwh, source: "profile" } : { capacityKwh: null, source: "unknown" };
+  const net = validPositiveCapacity(netOverride) ? { capacityKwh: netOverride, source: "manual" } : profile?.basis === "usable" && validPositiveCapacity(profile.capacityKwh) ? { capacityKwh: profile.capacityKwh, source: "profile" } : validPositiveCapacity(profile?.usableCapacityKwh) ? { capacityKwh: profile.usableCapacityKwh, source: "profile" } : { capacityKwh: null, source: "unknown" };
   if (gross.capacityKwh !== null && net.capacityKwh !== null && net.capacityKwh > gross.capacityKwh) {
     return {
       gross: { capacityKwh: null, source: "conflict" },

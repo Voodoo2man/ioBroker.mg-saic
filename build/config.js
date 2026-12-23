@@ -119,7 +119,6 @@ function normalizeConfig(config) {
   } : normalized;
 }
 function validateConfig(config) {
-  var _a, _b, _c;
   const errors = [];
   const rawPollingMode = config.pollingMode;
   const isPresetMode = isPowerSavingProfile(rawPollingMode);
@@ -160,7 +159,7 @@ function validateConfig(config) {
       errors.push("Power-saving refresh after command must be a boolean");
     }
   }
-  if (!((_a = config.region) == null ? void 0 : _a.trim())) {
+  if (!config.region?.trim()) {
     errors.push("Region/backend code is required");
   } else if ((0, import_regions.isIndiaRegion)(config.region)) {
     errors.push("India TAP connectivity is not implemented yet");
@@ -170,10 +169,10 @@ function validateConfig(config) {
   if (config.accountType !== "email" && config.accountType !== "phone") {
     errors.push("Login type must be email or phone");
   }
-  if (!((_b = config.credentialId) == null ? void 0 : _b.trim())) {
+  if (!config.credentialId?.trim()) {
     errors.push("An ioBroker Login/Password credential is required");
   }
-  if (config.accountType === "phone" && !((_c = config.phoneCountryCode) == null ? void 0 : _c.trim())) {
+  if (config.accountType === "phone" && !config.phoneCountryCode?.trim()) {
     errors.push("Phone country calling code is required");
   }
   return errors;

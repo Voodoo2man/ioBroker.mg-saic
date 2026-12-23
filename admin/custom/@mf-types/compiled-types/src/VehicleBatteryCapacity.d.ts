@@ -51,6 +51,9 @@ export default class VehicleBatteryCapacity extends ConfigGeneric<ConfigGenericP
     private pollTimer;
     private disposed;
     private loadSequence;
+    private loadInFlight;
+    private reloadQueued;
+    private readonly submittedCommits;
     /**
      * Initialize UI-only loading and edit state.
      *

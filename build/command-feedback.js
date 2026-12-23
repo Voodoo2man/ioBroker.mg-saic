@@ -46,9 +46,8 @@ class CommandFeedbackSequence {
    * @param vin Vehicle identifier.
    */
   beginAttempt(vin) {
-    var _a;
     const key = vin.toLowerCase();
-    const attempt = ((_a = this.currentAttemptByVehicle.get(key)) != null ? _a : 0) + 1;
+    const attempt = (this.currentAttemptByVehicle.get(key) ?? 0) + 1;
     this.currentAttemptByVehicle.set(key, attempt);
     return attempt;
   }
@@ -60,9 +59,8 @@ class CommandFeedbackSequence {
    * @param write Asynchronous state-write operation.
    */
   writeIfCurrent(vin, attempt, write) {
-    var _a;
     const key = vin.toLowerCase();
-    const previous = (_a = this.pendingWritesByVehicle.get(key)) != null ? _a : Promise.resolve();
+    const previous = this.pendingWritesByVehicle.get(key) ?? Promise.resolve();
     const next = previous.catch(() => void 0).then(async () => {
       if (this.currentAttemptByVehicle.get(key) === attempt) {
         await write();
@@ -76,8 +74,7 @@ function isCommandSuccessful(status) {
   return commandSucceeded[status];
 }
 function formatCommandFeedback(commandId, status, language) {
-  var _a;
-  const selectedLanguage = (_a = import_runtime_translations.supportedLanguages.find((item) => item === language)) != null ? _a : "en";
+  const selectedLanguage = import_runtime_translations.supportedLanguages.find((item) => item === language) ?? "en";
   const commandName = (0, import_runtime_translations.getRuntimeName)(commandId)[selectedLanguage];
   return (0, import_runtime_translations.getRuntimeName)(feedbackTranslationKeys[status])[selectedLanguage].replace("%s", commandName);
 }

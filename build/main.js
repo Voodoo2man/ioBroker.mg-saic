@@ -23,12 +23,14 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 var utils = __toESM(require("@iobroker/adapter-core"));
 var import_promises = require("node:fs/promises");
+var import_node_crypto = require("node:crypto");
 var import_node_path = require("node:path");
 var import_config = require("./config");
 var import_power_saving_polling = require("./power-saving-polling");
 var import_vehicle_polling_policy = require("./vehicle-polling-policy");
 var import_credentials = require("./credentials");
 var import_initialization_retry = require("./initialization-retry");
+var import_login_health = require("./login-health");
 var import_saic_client = require("./saic-client");
 var import_regions = require("./regions");
 var import_refresh_command = require("./refresh-command");
@@ -194,6 +196,7 @@ class MgSaic extends utils.Adapter {
     );
     this.on("ready", this.onReady.bind(this));
     this.on("stateChange", this.onStateChange.bind(this));
+    this.on("message", this.onMessage.bind(this));
     this.on("unload", this.onUnload.bind(this));
   }
   pollTimer;
@@ -201,6 +204,7 @@ class MgSaic extends utils.Adapter {
   initializationRetryCount = 0;
   initializationRetryTimer;
   refreshPollQueue = new import_refresh_poll_queue.RefreshPollQueue();
+  loginHealth = new import_login_health.LoginHealth();
   stopping = false;
   unloadCallbackCalled = false;
   abortController = new AbortController();
@@ -229,6 +233,8 @@ class MgSaic extends utils.Adapter {
   batteryNetCapacityOverrides = /* @__PURE__ */ new Map();
   batteryRawValues = /* @__PURE__ */ new Map();
   batterySocValues = /* @__PURE__ */ new Map();
+  lastSocReadings = /* @__PURE__ */ new Map();
+  socReadThisCycle = /* @__PURE__ */ new Set();
   vehicleElectricRanges = /* @__PURE__ */ new Map();
   batteryWork = /* @__PURE__ */ new Map();
   batteryResolutionLogs = /* @__PURE__ */ new Map();
@@ -237,7 +243,6 @@ class MgSaic extends utils.Adapter {
   pollingModeGeneration = 0;
   manualRefreshPending = false;
   async onReady() {
-    var _a, _b, _c;
     if (this.stopping) {
       return;
     }
@@ -298,7 +303,8 @@ class MgSaic extends utils.Adapter {
       return;
     }
     await this.setState("info.connection", false, true);
-    await this.setState("info.backend", ((_a = config.region) == null ? void 0 : _a.trim()) || "not configured", true);
+    await this.markPersistedSocStale().catch(() => this.log.warn("Could not mark persisted SoC stale at startup."));
+    await this.setState("info.backend", config.region?.trim() || "not configured", true);
     if (!await this.clearDeprecatedCredentials()) {
       const message = "Could not clear deprecated iSmart login values from the adapter configuration";
       await this.setState("info.lastError", message, true);
@@ -311,7 +317,7 @@ class MgSaic extends utils.Adapter {
       this.log.warn(`Configuration is incomplete: ${errors.join("; ")}`);
       return;
     }
-    const region = (0, import_regions.resolveSaicRegion)((_b = config.region) != null ? _b : "");
+    const region = (0, import_regions.resolveSaicRegion)(config.region ?? "");
     if (!region) {
       return;
     }
@@ -392,7 +398,7 @@ class MgSaic extends utils.Adapter {
         this.log.warn("No vehicles are linked to this SAIC account.");
         return;
       }
-      const intervalSeconds = (_c = config.pollIntervalSeconds) != null ? _c : import_config.DEFAULT_POLL_INTERVAL_SECONDS;
+      const intervalSeconds = config.pollIntervalSeconds ?? import_config.DEFAULT_POLL_INTERVAL_SECONDS;
       this.pollIntervalMilliseconds = intervalSeconds * 1e3;
       await this.refreshVehicleStatuses();
     } catch (error) {
@@ -509,7 +515,7 @@ class MgSaic extends utils.Adapter {
     });
     this.subscribeStates("polling.*");
     const overrideState = await this.getStateAsync(POLLING_RUNTIME_OVERRIDES_STATE);
-    if (typeof (overrideState == null ? void 0 : overrideState.val) === "string") {
+    if (typeof overrideState?.val === "string") {
       try {
         const stored = JSON.parse(overrideState.val);
         const nativeSnapshot = this.nativePollingSnapshot();
@@ -536,7 +542,7 @@ class MgSaic extends utils.Adapter {
     }
     const lastEventPoll = await this.getStateAsync("polling.lastEventPoll");
     await this.setStateAsync("polling.lastEventPoll", {
-      val: formatUtcDateTime(lastEventPoll == null ? void 0 : lastEventPoll.val),
+      val: formatUtcDateTime(lastEventPoll?.val),
       ack: true
     });
     await this.persistPollingOverrides();
@@ -569,8 +575,7 @@ class MgSaic extends utils.Adapter {
     };
   }
   selectedPollingMode() {
-    var _a;
-    return (_a = this.pollingOverrides.pollingMode) != null ? _a : this.nativePollingMode;
+    return this.pollingOverrides.pollingMode ?? this.nativePollingMode;
   }
   currentPollingSettingsOverrides() {
     const config = this.effectivePollingConfig;
@@ -653,11 +658,9 @@ class MgSaic extends utils.Adapter {
     };
   }
   isPowerSavingMode() {
-    var _a;
-    return ((_a = this.effectivePollingConfig) == null ? void 0 : _a.pollingMode) === "powerSaving";
+    return this.effectivePollingConfig?.pollingMode === "powerSaving";
   }
   async applyPollingRuntimeState(id, value) {
-    var _a, _b;
     if (id === "resetOverrides") {
       if (value !== true) {
         await this.setStateAsync("polling.resetOverrides", { val: false, ack: true });
@@ -670,14 +673,14 @@ class MgSaic extends utils.Adapter {
       await this.setStateAsync("polling.resetOverrides", { val: false, ack: true });
       await this.updatePollingGlobalStates();
       this.pollingGeneration += 1;
-      if ((previousConfig2 == null ? void 0 : previousConfig2.pollingMode) !== ((_a = this.effectivePollingConfig) == null ? void 0 : _a.pollingMode)) {
+      if (previousConfig2?.pollingMode !== this.effectivePollingConfig?.pollingMode) {
         this.pollingModeGeneration += 1;
         if (!this.isPowerSavingMode()) {
           this.pendingCommandRefreshVins.clear();
         }
       }
       this.pollTimer.clear();
-      if ((previousConfig2 == null ? void 0 : previousConfig2.pollingMode) !== ((_b = this.effectivePollingConfig) == null ? void 0 : _b.pollingMode)) {
+      if (previousConfig2?.pollingMode !== this.effectivePollingConfig?.pollingMode) {
         if (this.isPowerSavingMode()) {
           await this.initializePowerSavingVehicles();
         }
@@ -721,14 +724,14 @@ class MgSaic extends utils.Adapter {
     await this.persistPollingOverrides();
     await this.updatePollingGlobalStates();
     this.pollingGeneration += 1;
-    if ((previousConfig == null ? void 0 : previousConfig.pollingMode) !== candidate.pollingMode) {
+    if (previousConfig?.pollingMode !== candidate.pollingMode) {
       this.pollingModeGeneration += 1;
       if (candidate.pollingMode !== "powerSaving") {
         this.pendingCommandRefreshVins.clear();
       }
     }
     this.pollTimer.clear();
-    if ((previousConfig == null ? void 0 : previousConfig.pollingMode) !== candidate.pollingMode && candidate.pollingMode === "powerSaving") {
+    if (previousConfig?.pollingMode !== candidate.pollingMode && candidate.pollingMode === "powerSaving") {
       await this.initializePowerSavingVehicles();
     } else if (candidate.pollingMode === "powerSaving") {
       const now = Date.now();
@@ -784,27 +787,49 @@ class MgSaic extends utils.Adapter {
     }
   }
   async authenticate() {
-    var _a;
     if (!this.client || !this.loginOptions || this.stopping) {
       throw new Error("Adapter is stopping or not initialized");
     }
-    const credentialId = (_a = this.config.credentialId) == null ? void 0 : _a.trim();
-    if (!credentialId) {
-      throw new Error("An ioBroker Login/Password credential is required");
+    const attempt = this.loginHealth.begin();
+    try {
+      const credentialId = this.config.credentialId?.trim();
+      if (!credentialId) {
+        throw new Error("An ioBroker Login/Password credential is required");
+      }
+      const credential = await this.resolveCentralCredential(credentialId);
+      if (this.stopping) {
+        return;
+      }
+      this.loginOptions.accountIdentifier = credential.accountIdentifier;
+      this.loginOptions.password = credential.password;
+      const login = await this.client.login(this.loginOptions, this.abortController.signal);
+      if (this.stopping) {
+        return;
+      }
+      this.loginHealth.finish(attempt, Date.now());
+      this.accessToken = login.accessToken;
+      this.accessTokenExpiresAt = Date.now() + login.expiresIn * 1e3;
+      await this.setState("info.connection", true, true);
+    } catch (error) {
+      if (!this.stopping) {
+        this.loginHealth.finish(attempt, Date.now(), error);
+        this.accessTokenExpiresAt = 0;
+        await this.setState("info.connection", false, true).catch(
+          () => this.log.warn("Could not update connection status after authentication failed.")
+        );
+      }
+      throw error;
     }
-    const credential = await this.resolveCentralCredential(credentialId);
-    if (this.stopping) {
-      return;
+  }
+  onMessage(message) {
+    if (message?.command === "getHealth" && message.callback) {
+      this.sendTo(
+        message.from,
+        message.command,
+        this.stopping ? [] : this.loginHealth.findings(),
+        message.callback
+      );
     }
-    this.loginOptions.accountIdentifier = credential.accountIdentifier;
-    this.loginOptions.password = credential.password;
-    const login = await this.client.login(this.loginOptions, this.abortController.signal);
-    if (this.stopping) {
-      return;
-    }
-    this.accessToken = login.accessToken;
-    this.accessTokenExpiresAt = Date.now() + login.expiresIn * 1e3;
-    await this.setState("info.connection", true, true);
   }
   triggerRefresh(manual = false) {
     if (manual) {
@@ -817,8 +842,7 @@ class MgSaic extends utils.Adapter {
     });
   }
   triggerPostCommandRefresh(vin) {
-    var _a;
-    if (this.stopping || !this.isPowerSavingMode() || !((_a = this.effectivePollingConfig) == null ? void 0 : _a.powerSavingRefreshAfterCommand)) {
+    if (this.stopping || !this.isPowerSavingMode() || !this.effectivePollingConfig?.powerSavingRefreshAfterCommand) {
       return;
     }
     this.pendingCommandRefreshVins.add(vin);
@@ -841,7 +865,6 @@ class MgSaic extends utils.Adapter {
     this.pollTimer.schedule(() => this.triggerRefresh(), this.pollIntervalMilliseconds);
   }
   async refreshVehicleStatuses() {
-    var _a;
     if (this.isPowerSavingMode()) {
       await this.refreshPowerSavingVehicleStatuses();
       return;
@@ -861,6 +884,9 @@ class MgSaic extends utils.Adapter {
         const manualRefresh = this.manualRefreshPending;
         this.manualRefreshPending = false;
         for (const vehicle of this.vehicles) {
+          await this.beginSocCycle(vehicle.vin);
+        }
+        for (const vehicle of this.vehicles) {
           if (this.stopping || this.isPowerSavingMode() || modeGeneration !== this.pollingModeGeneration) {
             break;
           }
@@ -874,6 +900,11 @@ class MgSaic extends utils.Adapter {
               const details = error instanceof Error ? error.message : "Unknown authentication error";
               statusErrors.push(`SAIC re-authentication failed: ${details}`);
               await this.setState("info.connection", false, true);
+              for (const item of this.vehicles) {
+                await this.markSocIfNoObservation(item.vin).catch(
+                  () => this.log.debug("Could not mark stale SoC.")
+                );
+              }
               break;
             }
           }
@@ -1022,6 +1053,9 @@ class MgSaic extends utils.Adapter {
               );
               this.pollingCoordinator.recordCacheFetchSuccess(vehicle.vin, Date.now());
               await this.updateVehiclePollingDiagnostics(vehicle.vin);
+              if (!this.stopping) {
+                await this.updateSocFromStatus(vehicle.vin, cachedStatus);
+              }
               const cachedMileage = cachedStatus.basicVehicleStatus.mileage;
               const mileage = (0, import_status_metadata.resolveOdometerValue)(void 0, cachedMileage);
               if (mileage !== void 0) {
@@ -1043,7 +1077,7 @@ class MgSaic extends utils.Adapter {
           }
           try {
             this.log.debug(
-              `Received live status for ${vehicle.vin}: ${Object.keys(status.basicVehicleStatus).length} basic fields, statusTime ${(_a = status.statusTime) != null ? _a : "missing"}`
+              `Received live status for ${vehicle.vin}: ${Object.keys(status.basicVehicleStatus).length} basic fields, statusTime ${status.statusTime ?? "missing"}`
             );
             if (EXPOSE_SOURCE_STATUS_DATAPOINTS) {
               await this.createVehicleStatusObjects(vehicle.vin, status, "liveStatus", "liveStatus");
@@ -1109,6 +1143,7 @@ class MgSaic extends utils.Adapter {
           if (this.stopping || !manualRefresh && (!this.isPowerSavingMode() || generation !== this.pollingGeneration)) {
             break;
           }
+          await this.beginSocCycle(vehicle.vin);
           const commandRefresh = this.pendingCommandRefreshVins.delete(vehicle.vin);
           let progress = this.pollingCoordinator.get(vehicle.vin);
           if (!progress) {
@@ -1184,6 +1219,9 @@ class MgSaic extends utils.Adapter {
               statusErrors.push(`Cached vehicle status request failed for ${vehicle.vin}: ${details}`);
               this.log.debug(`Could not retrieve cached status for ${vehicle.vin}: ${details}`);
               await this.recordPollingError(`Cache request failed for ${vehicle.vin}: ${details}`);
+              await this.markSocIfNoObservation(vehicle.vin).catch(
+                () => this.log.debug("Could not mark stale SoC.")
+              );
             } finally {
               this.pollingCoordinator.finishCacheCycle(vehicle.vin, Date.now(), this.pollingSettings());
               await this.updateVehiclePollingDiagnostics(vehicle.vin);
@@ -1237,12 +1275,12 @@ class MgSaic extends utils.Adapter {
                   this.pollingCoordinator.recordChargingSuccess(vehicle.vin, Date.now());
                   await this.createVehicleChargingObjects(vehicle.vin, charging, vehicle.series);
                 },
-                onChargingError: (error) => {
+                onChargingError: async (error) => {
                   if (this.stopping || !manualRefresh && generation !== this.pollingGeneration) {
                     return;
                   }
-                  void this.markStateOfChargeUnavailable(vehicle.vin).catch(
-                    () => this.log.debug("Could not clear unavailable state-of-charge data.")
+                  await this.markStateOfChargeUnavailable(vehicle.vin).catch(
+                    () => this.log.debug("Could not mark unavailable state-of-charge data.")
                   );
                   const details = error instanceof Error ? error.message : "Unknown charging data error";
                   statusErrors.push(`Charging data request failed for ${vehicle.vin}: ${details}`);
@@ -1304,6 +1342,9 @@ class MgSaic extends utils.Adapter {
               this.pollingCoordinator.recordLiveFailure(vehicle.vin, Date.now(), this.pollingSettings());
               this.log.debug(`Could not retrieve live status for ${vehicle.vin}: ${details}`);
               await this.recordPollingError(`Live request failed for ${vehicle.vin}: ${details}`);
+              await this.markSocIfNoObservation(vehicle.vin).catch(
+                () => this.log.debug("Could not mark stale SoC.")
+              );
             }
           }
           if (liveSucceeded) {
@@ -1330,10 +1371,9 @@ class MgSaic extends utils.Adapter {
     }
   }
   async loadRuntimeLanguage() {
-    var _a;
     try {
       const systemConfig = await this.getForeignObjectAsync("system.config");
-      const language = (_a = systemConfig == null ? void 0 : systemConfig.common) == null ? void 0 : _a.language;
+      const language = systemConfig?.common?.language;
       if (typeof language === "string") {
         this.runtimeLanguage = language;
       }
@@ -1393,7 +1433,9 @@ class MgSaic extends utils.Adapter {
     );
     if (settingAction && settingVehicle) {
       if (state.val === true) {
-        void this.executeVehicleSetting(settingVehicle.vin, settingAction.id);
+        void this.executeVehicleSetting(settingVehicle.vin, settingAction.id).catch(
+          () => this.log.error("Could not complete vehicle setting state handling.")
+        );
       }
       return;
     }
@@ -1411,7 +1453,9 @@ class MgSaic extends utils.Adapter {
     ).find(({ vin, stateId }) => eventId === `${this.namespace}.${this.vehicleCommandStatePath(vin, stateId)}`);
     if (seatHeating) {
       const seat = seatHeating.stateId === "driverSeatHeatLevel" ? "driver" : "passenger";
-      void this.executeSeatHeating(seatHeating.vin, seat, state.val);
+      void this.executeSeatHeating(seatHeating.vin, seat, state.val).catch(
+        () => this.log.error("Could not complete seat heating state handling.")
+      );
       return;
     }
     if (state.val !== true) {
@@ -1428,7 +1472,9 @@ class MgSaic extends utils.Adapter {
     if (!commandEntry || !vehicle) {
       return;
     }
-    void this.executeVehicleCommand(vehicle.vin, commandEntry.id);
+    void this.executeVehicleCommand(vehicle.vin, commandEntry.id).catch(
+      () => this.log.error("Could not complete vehicle command state handling.")
+    );
   }
   async acknowledgeSettingEdit(stateId, value) {
     try {
@@ -1453,7 +1499,7 @@ class MgSaic extends utils.Adapter {
       const savedFileValue = await this.readPendingSettingEditsFile();
       await (0, import_pending_setting_edits.migrateLegacyPendingSettingEdits)(
         savedFileValue,
-        { exists: true, value: legacyState == null ? void 0 : legacyState.val },
+        { exists: true, value: legacyState?.val },
         (serialized) => this.writePendingSettingEditsFile(serialized),
         () => this.delObjectAsync("internal.pendingSettingEdits")
       );
@@ -1481,9 +1527,15 @@ class MgSaic extends utils.Adapter {
     }
   }
   async writePendingSettingEditsFile(serialized) {
-    const directory = utils.getAbsoluteInstanceDataDir(this);
-    await (0, import_promises.mkdir)(directory, { recursive: true });
-    await (0, import_promises.writeFile)(this.getPendingSettingEditsFilePath(), serialized, "utf8");
+    const target = this.getPendingSettingEditsFilePath();
+    await (0, import_promises.mkdir)((0, import_node_path.dirname)(target), { recursive: true });
+    const temporary = `${target}.${(0, import_node_crypto.randomUUID)()}.tmp`;
+    try {
+      await (0, import_promises.writeFile)(temporary, serialized, { encoding: "utf8", mode: 384, flag: "wx" });
+      await (0, import_promises.rename)(temporary, target);
+    } finally {
+      await (0, import_promises.rm)(temporary, { force: true }).catch(() => void 0);
+    }
   }
   getPendingSettingEditsFilePath() {
     return (0, import_node_path.join)(utils.getAbsoluteInstanceDataDir(this), PENDING_SETTING_EDITS_FILE);
@@ -1520,8 +1572,7 @@ class MgSaic extends utils.Adapter {
     }
   }
   getVehicleObjectId(vin) {
-    var _a;
-    return (_a = this.vehicleObjectIds.get(vin.toLowerCase())) != null ? _a : vin;
+    return this.vehicleObjectIds.get(vin.toLowerCase()) ?? vin;
   }
   vehicleCommandStatePath(vin, id) {
     return vehicleCommandPath(this.getVehicleObjectId(vin), id);
@@ -1534,7 +1585,7 @@ class MgSaic extends utils.Adapter {
       )
     ]);
     const failedWrite = writes.find((write) => write.status === "rejected");
-    if ((failedWrite == null ? void 0 : failedWrite.status) === "rejected") {
+    if (failedWrite?.status === "rejected") {
       throw failedWrite.reason;
     }
   }
@@ -1555,7 +1606,7 @@ class MgSaic extends utils.Adapter {
         const stateId = row.id.slice(namespacePrefix.length);
         try {
           const state = await this.getStateAsync(stateId);
-          const commandId = (0, import_command_feedback.findInProgressCommandFeedback)(state == null ? void 0 : state.val, commandFeedbackCommandIds);
+          const commandId = (0, import_command_feedback.findInProgressCommandFeedback)(state?.val, commandFeedbackCommandIds);
           if (!commandId) {
             continue;
           }
@@ -1730,7 +1781,7 @@ class MgSaic extends utils.Adapter {
       const vehicle = this.vehicles.find((item) => item.vin === vin);
       return {
         type: "climateTemperature",
-        value: (0, import_saic_client.climateTemperatureToIndex)(await readNumber("climateTemperature"), vehicle == null ? void 0 : vehicle.series)
+        value: (0, import_saic_client.climateTemperatureToIndex)(await readNumber("climateTemperature"), vehicle?.series)
       };
     }
     if (action === "chargingSettingsApply") {
@@ -1814,7 +1865,6 @@ class MgSaic extends utils.Adapter {
     return fieldIds;
   }
   async createVehicleStatusObjects(vin, status, channel = "status", channelName = "currentStatus", options = {}) {
-    var _a;
     if (this.stopping) {
       return;
     }
@@ -1822,7 +1872,7 @@ class MgSaic extends utils.Adapter {
       return;
     }
     const vehicleObjectId = this.getVehicleObjectId(vin);
-    const vehicleSeries = (_a = this.vehicles.find((item) => item.vin.toLowerCase() === vin.toLowerCase())) == null ? void 0 : _a.series;
+    const vehicleSeries = this.vehicles.find((item) => item.vin.toLowerCase() === vin.toLowerCase())?.series;
     const statusId = `vehicles.${vehicleObjectId}.${channel}`;
     await this.setObjectNotExistsAsync(statusId, {
       type: "channel",
@@ -1841,7 +1891,7 @@ class MgSaic extends utils.Adapter {
     const values = { ...status.basicVehicleStatus };
     const batteryVoltageField = Object.keys(values).find((field) => field.toLowerCase() === "batteryvoltage");
     if (channel === "status" && options.includeBatteryVoltageWhenMissing !== false) {
-      const field = batteryVoltageField != null ? batteryVoltageField : "batteryVoltage";
+      const field = batteryVoltageField ?? "batteryVoltage";
       if (values[field] === void 0) {
         values[field] = null;
       }
@@ -1875,7 +1925,7 @@ class MgSaic extends utils.Adapter {
           await this.delObjectAsync(stateId);
         } else {
           const previousState = await this.getStateAsync(stateId);
-          if ((previousState == null ? void 0 : previousState.val) === null) {
+          if (previousState?.val === null) {
             await this.delObjectAsync(stateId);
           }
         }
@@ -1952,9 +2002,15 @@ class MgSaic extends utils.Adapter {
         this.vehicleElectricRanges.set(vin.toLowerCase(), imcuRange);
       }
       this.batteryRawValues.set(vin.toLowerCase(), rawCapacity);
-      this.batterySocValues.set(vin.toLowerCase(), socResolution.stateOfCharge);
-      await this.ensureVehicleEnergyStates(vin);
-      await this.writeStateOfCharge(vin, socResolution.stateOfCharge, socResolution.source, receivedAt);
+      if (socResolution.stateOfCharge !== null) {
+        await this.acceptSocReading(vin, {
+          value: socResolution.stateOfCharge,
+          source: "bmsPackSOCDsp",
+          updatedAt: receivedAt
+        });
+      } else {
+        await this.markSocStaleUnlessFallback(vin);
+      }
       await this.writeVehicleChargingObjects(vin, charging, series);
       const resolvedElectricRange = (0, import_status_metadata.resolveElectricRange)(
         series,
@@ -1976,7 +2032,6 @@ class MgSaic extends utils.Adapter {
     });
   }
   async writeVehicleChargingObjects(vin, charging, series) {
-    var _a, _b, _c;
     await this.ensureVehicleChargingGroups(vin);
     await this.ensureChargingDiagnosticStates(vin);
     const rootId = `vehicles.${this.getVehicleObjectId(vin)}.status.charging`;
@@ -1996,7 +2051,7 @@ class MgSaic extends utils.Adapter {
       const prefix = `${this.namespace}.${rootId}.${group.id}.`;
       const fieldId = objectId.slice(prefix.length);
       if (fieldId && !fieldId.includes(".")) {
-        (_a = existingFieldIds.get(group.id)) == null ? void 0 : _a.push(fieldId);
+        existingFieldIds.get(group.id)?.push(fieldId);
       }
     }
     for (const { source, id } of chargingGroups) {
@@ -2006,7 +2061,7 @@ class MgSaic extends utils.Adapter {
       const currentValidity = (0, import_status_metadata.getChargingFieldValue)(charging.chrgMgmtData, "bmsPackCrntV");
       if (source === "chrgMgmtData" && (0, import_status_metadata.getChargingFieldValue)(charging.chrgMgmtData, "bmsPackCrnt") === void 0 && (currentValidity === 1 || currentValidity === "1")) {
         fields = fields.filter(([field]) => field.toLowerCase() !== "bmspackcrnt");
-        for (const field of (_b = existingFieldIds.get(id)) != null ? _b : []) {
+        for (const field of existingFieldIds.get(id) ?? []) {
           if (this.stopping) {
             return;
           }
@@ -2021,7 +2076,7 @@ class MgSaic extends utils.Adapter {
       const valuesByField = new Map(fields);
       const resolvedFieldIds = (0, import_status_metadata.resolveChargingFieldIds)(
         fields.map(([field]) => field),
-        (_c = existingFieldIds.get(id)) != null ? _c : []
+        existingFieldIds.get(id) ?? []
       );
       for (const [responseField, field] of resolvedFieldIds) {
         if (this.stopping) {
@@ -2132,6 +2187,40 @@ class MgSaic extends utils.Adapter {
       });
     }
   }
+  // Invalidate previously confirmed SoC at startup even if credentials are missing or login fails.
+  // Keep the value and provenance; do not delete objects or wake vehicles.
+  async markPersistedSocStale() {
+    const prefix = `${this.namespace}.vehicles.`;
+    const objects = await this.getObjectListAsync({ startkey: prefix, endkey: `${prefix}\u9999` });
+    const stateIds = new Set(
+      objects.rows.filter((row) => row.value.type === "state" && row.id.startsWith(prefix)).map((row) => row.id.slice(this.namespace.length + 1))
+    );
+    for (const id of stateIds) {
+      if (this.stopping) {
+        return;
+      }
+      if (!/^vehicles\.[^.]+\.status\.energy\.stateOfCharge$/.test(id)) {
+        continue;
+      }
+      const staleId = `${id}Stale`;
+      const common = {
+        name: (0, import_runtime_translations.getChargingFieldName)("stateOfChargeStale"),
+        type: "boolean",
+        role: "indicator",
+        read: true,
+        write: false
+      };
+      await this.setObjectNotExistsAsync(staleId, { type: "state", common, native: {} });
+      await this.setStateAsync(staleId, { val: true, ack: true });
+      const energyPrefix = `${id.slice(0, -"energy.stateOfCharge".length)}charging.statistics.`;
+      const energyId = [...stateIds].find(
+        (candidate) => candidate.startsWith(energyPrefix) && candidate.slice(energyPrefix.length).toLowerCase() === "batteryavailableenergy"
+      );
+      if (energyId) {
+        await this.setStateAsync(energyId, { val: null, ack: true });
+      }
+    }
+  }
   async ensureVehicleEnergyStates(vin) {
     const statusId = `vehicles.${this.getVehicleObjectId(vin)}.status`;
     const energyId = `${statusId}.energy`;
@@ -2149,7 +2238,8 @@ class MgSaic extends utils.Adapter {
     for (const [field, type, role] of [
       ["stateOfCharge", "number", "value.battery"],
       ["stateOfChargeSource", "string", "text"],
-      ["stateOfChargeUpdatedAt", "number", "date"]
+      ["stateOfChargeUpdatedAt", "number", "date"],
+      ["stateOfChargeStale", "boolean", "indicator"]
     ]) {
       const id = `${energyId}.${field}`;
       const common = {
@@ -2164,17 +2254,91 @@ class MgSaic extends utils.Adapter {
       await this.extendObjectAsync(id, { common });
     }
   }
-  async writeStateOfCharge(vin, value, source, updatedAt) {
+  async writeStateOfCharge(vin, reading, stale) {
     await this.ensureVehicleEnergyStates(vin);
     const energyId = `vehicles.${this.getVehicleObjectId(vin)}.status.energy`;
-    await this.setStateAsync(`${energyId}.stateOfCharge`, { val: value, ack: true });
-    await this.setStateAsync(`${energyId}.stateOfChargeSource`, { val: source, ack: true });
-    await this.setStateAsync(`${energyId}.stateOfChargeUpdatedAt`, { val: updatedAt, ack: true });
+    await this.setStateAsync(`${energyId}.stateOfCharge`, { val: reading?.value ?? null, ack: true });
+    await this.setStateAsync(`${energyId}.stateOfChargeSource`, {
+      val: reading?.source ?? "unavailable",
+      ack: true
+    });
+    await this.setStateAsync(`${energyId}.stateOfChargeUpdatedAt`, { val: reading?.updatedAt ?? null, ack: true });
+    await this.setStateAsync(`${energyId}.stateOfChargeStale`, { val: stale, ack: true });
+    this.batterySocValues.set(vin.toLowerCase(), stale ? null : reading?.value ?? null);
+  }
+  async acceptSocReading(vin, reading) {
+    const key = vin.toLowerCase();
+    const previous = this.lastSocReadings.get(key);
+    if (previous && reading.updatedAt < previous.updatedAt) {
+      return;
+    }
+    this.lastSocReadings.set(key, reading);
+    this.socReadThisCycle.add(key);
+    await this.writeStateOfCharge(vin, reading, false);
+  }
+  async beginSocCycle(vin) {
+    await this.enqueueBatteryWork(vin, async () => {
+      const key = vin.toLowerCase();
+      this.socReadThisCycle.delete(key);
+      const reading = this.lastSocReadings.get(key);
+      if (reading && Date.now() - reading.updatedAt > import_state_of_charge.SOC_MAX_AGE_MS && this.batterySocValues.get(key) != null) {
+        await this.writeStateOfCharge(vin, reading, true);
+        await this.reconcileBatteryCapacity(vin);
+      }
+    });
+  }
+  async markSocIfNoObservation(vin) {
+    await this.enqueueBatteryWork(vin, async () => {
+      const key = vin.toLowerCase();
+      if (this.stopping || this.socReadThisCycle.has(key) || this.batterySocValues.get(key) == null) {
+        return;
+      }
+      await this.writeStateOfCharge(vin, this.lastSocReadings.get(key), true);
+      await this.reconcileBatteryCapacity(vin);
+    });
+  }
+  async markSocStaleUnlessFallback(vin) {
+    const key = vin.toLowerCase();
+    const previous = this.lastSocReadings.get(key);
+    if (previous?.source === "extendedData1" && this.socReadThisCycle.has(key) && Date.now() - previous.updatedAt <= import_state_of_charge.SOC_MAX_AGE_MS) {
+      return;
+    }
+    this.socReadThisCycle.delete(key);
+    await this.writeStateOfCharge(vin, previous, true);
+  }
+  async updateSocFromStatus(vin, status) {
+    const key = vin.toLowerCase();
+    const vehicle = this.vehicles.find((item) => item.vin.toLowerCase() === key);
+    const region = this.effectivePollingConfig?.region;
+    if (!(0, import_state_of_charge.supportsStatusSoc)(region, vehicle?.series)) {
+      return;
+    }
+    await this.enqueueBatteryWork(vin, async () => {
+      const previous = this.lastSocReadings.get(key);
+      if (previous?.source === "bmsPackSOCDsp" && this.socReadThisCycle.has(key)) {
+        return;
+      }
+      const reading = (0, import_state_of_charge.resolveStatusSoc)(
+        (0, import_status_metadata.getChargingFieldValue)(status.basicVehicleStatus, "extendedData1"),
+        status.statusTime,
+        region,
+        vehicle?.series,
+        Date.now()
+      );
+      if (reading && (!previous || reading.updatedAt >= previous.updatedAt)) {
+        await this.acceptSocReading(
+          vin,
+          previous?.source === "extendedData1" && previous.updatedAt === reading.updatedAt ? previous : reading
+        );
+      } else if (!this.socReadThisCycle.has(key)) {
+        await this.writeStateOfCharge(vin, previous, true);
+      }
+      await this.reconcileBatteryCapacity(vin);
+    });
   }
   async markStateOfChargeUnavailable(vin) {
     await this.enqueueBatteryWork(vin, async () => {
-      this.batterySocValues.set(vin.toLowerCase(), null);
-      await this.writeStateOfCharge(vin, null, "unavailable", null);
+      await this.markSocStaleUnlessFallback(vin);
       const prefix = `vehicles.${this.getVehicleObjectId(vin)}.status.charging.session.`;
       const fullPrefix = `${this.namespace}.${prefix}`;
       const objects = await this.getObjectListAsync({ startkey: fullPrefix, endkey: `${fullPrefix}\u9999` });
@@ -2190,7 +2354,6 @@ class MgSaic extends utils.Adapter {
     });
   }
   async ensureBatteryCapacityStates(vehicle) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m;
     const key = vehicle.vin.toLowerCase();
     const vehicleRootId = `vehicles.${this.getVehicleObjectId(vehicle.vin)}.status.charging`;
     const rootId = `${vehicleRootId}.statistics`;
@@ -2207,7 +2370,7 @@ class MgSaic extends utils.Adapter {
         }
       }
     }
-    const legacyNetOverride = `${rootId}.${(_a = existing.get("batterycapacityoverride")) != null ? _a : "batteryCapacityOverride"}`;
+    const legacyNetOverride = `${rootId}.${existing.get("batterycapacityoverride") ?? "batteryCapacityOverride"}`;
     const sessionPrefix = `${this.namespace}.${vehicleRootId}.session.`;
     const legacySessionCapacityIds = (await this.getObjectListAsync({
       startkey: sessionPrefix,
@@ -2216,21 +2379,21 @@ class MgSaic extends utils.Adapter {
       (row) => row.value.type === "state" && row.id.startsWith(sessionPrefix) && row.id.slice(sessionPrefix.length).toLowerCase() === "totalbatterycapacity"
     ).map((row) => `${vehicleRootId}.session.${row.id.slice(sessionPrefix.length)}`);
     const ids = {
-      raw: `${rootId}.${(_b = existing.get("totalbatterycapacityraw")) != null ? _b : "totalBatteryCapacityRaw"}`,
-      grossOverride: `${rootId}.${(_c = existing.get("batterycapacitygrossoverride")) != null ? _c : "batteryCapacityGrossOverride"}`,
-      netOverride: `${rootId}.${(_d = existing.get("batterycapacitynetoverride")) != null ? _d : "batteryCapacityNetOverride"}`,
-      gross: `${rootId}.${(_e = existing.get("batterycapacitygross")) != null ? _e : "batteryCapacityGross"}`,
-      net: `${rootId}.${(_f = existing.get("batterycapacitynet")) != null ? _f : "batteryCapacityNet"}`,
-      grossSource: `${rootId}.${(_g = existing.get("batterycapacitygrosssource")) != null ? _g : "batteryCapacityGrossSource"}`,
-      netSource: `${rootId}.${(_h = existing.get("batterycapacitynetsource")) != null ? _h : "batteryCapacityNetSource"}`,
-      profileCandidates: `${rootId}.${(_i = existing.get("batterycapacityprofilecandidates")) != null ? _i : "batteryCapacityProfileCandidates"}`,
-      overridesCommit: `${rootId}.${(_j = existing.get("batterycapacityoverridescommit")) != null ? _j : "batteryCapacityOverridesCommit"}`,
-      overrideError: `${rootId}.${(_k = existing.get("batterycapacityoverrideerror")) != null ? _k : "batteryCapacityOverrideError"}`,
-      energy: `${rootId}.${(_l = existing.get("batteryavailableenergy")) != null ? _l : "batteryAvailableEnergy"}`
+      raw: `${rootId}.${existing.get("totalbatterycapacityraw") ?? "totalBatteryCapacityRaw"}`,
+      grossOverride: `${rootId}.${existing.get("batterycapacitygrossoverride") ?? "batteryCapacityGrossOverride"}`,
+      netOverride: `${rootId}.${existing.get("batterycapacitynetoverride") ?? "batteryCapacityNetOverride"}`,
+      gross: `${rootId}.${existing.get("batterycapacitygross") ?? "batteryCapacityGross"}`,
+      net: `${rootId}.${existing.get("batterycapacitynet") ?? "batteryCapacityNet"}`,
+      grossSource: `${rootId}.${existing.get("batterycapacitygrosssource") ?? "batteryCapacityGrossSource"}`,
+      netSource: `${rootId}.${existing.get("batterycapacitynetsource") ?? "batteryCapacityNetSource"}`,
+      profileCandidates: `${rootId}.${existing.get("batterycapacityprofilecandidates") ?? "batteryCapacityProfileCandidates"}`,
+      overridesCommit: `${rootId}.${existing.get("batterycapacityoverridescommit") ?? "batteryCapacityOverridesCommit"}`,
+      overrideError: `${rootId}.${existing.get("batterycapacityoverrideerror") ?? "batteryCapacityOverrideError"}`,
+      energy: `${rootId}.${existing.get("batteryavailableenergy") ?? "batteryAvailableEnergy"}`
     };
     this.batteryStateIds.set(key, ids);
     const existingNetRow = objects.rows.find((row) => row.id === `${this.namespace}.${ids.netOverride}`);
-    const migrationVersion = (_m = existingNetRow == null ? void 0 : existingNetRow.value.native) == null ? void 0 : _m.batteryCapacityMigrationVersion;
+    const migrationVersion = existingNetRow?.value.native?.batteryCapacityMigrationVersion;
     const [savedGross, savedNet, savedLegacy, pendingCommit] = await Promise.all([
       this.getStateAsync(ids.grossOverride),
       this.getStateAsync(ids.netOverride),
@@ -2368,9 +2531,22 @@ class MgSaic extends utils.Adapter {
       await this.delObjectAsync(legacyCapacityId);
     }
     this.batteryRawValues.delete(key);
-    this.batterySocValues.set(key, null);
     await this.ensureVehicleEnergyStates(vehicle.vin);
-    await this.writeStateOfCharge(vehicle.vin, null, "unavailable", null);
+    const energyId = `vehicles.${this.getVehicleObjectId(vehicle.vin)}.status.energy`;
+    const [value, source, updatedAt] = await Promise.all(
+      ["stateOfCharge", "stateOfChargeSource", "stateOfChargeUpdatedAt"].map(
+        (field) => this.getStateAsync(`${energyId}.${field}`)
+      )
+    );
+    const restored = value?.ack && source?.ack && updatedAt?.ack ? (0, import_state_of_charge.restoreSocReading)(value.val, source.val, updatedAt.val, Date.now()) : void 0;
+    const reading = restored?.source === "extendedData1" && !(0, import_state_of_charge.supportsStatusSoc)(this.effectivePollingConfig?.region, vehicle.series) ? void 0 : restored;
+    if (reading) {
+      this.lastSocReadings.set(key, reading);
+    } else {
+      this.lastSocReadings.delete(key);
+    }
+    this.socReadThisCycle.delete(key);
+    await this.writeStateOfCharge(vehicle.vin, reading, true);
     await this.ensureChargingDiagnosticStates(vehicle.vin);
     if (pendingCommit && !pendingCommit.ack) {
       await this.handleBatteryCapacityPairCommit(vehicle.vin, pendingCommit);
@@ -2378,13 +2554,12 @@ class MgSaic extends utils.Adapter {
     await this.reconcileBatteryCapacity(vehicle.vin);
   }
   async persistBatteryCapacityOverrides(vin) {
-    var _a, _b;
     const ids = this.batteryStateIds.get(vin.toLowerCase());
     if (!ids) {
       return;
     }
-    const gross = (_a = this.batteryGrossCapacityOverrides.get(vin.toLowerCase())) != null ? _a : 0;
-    const net = (_b = this.batteryNetCapacityOverrides.get(vin.toLowerCase())) != null ? _b : 0;
+    const gross = this.batteryGrossCapacityOverrides.get(vin.toLowerCase()) ?? 0;
+    const net = this.batteryNetCapacityOverrides.get(vin.toLowerCase()) ?? 0;
     await this.setStateAsync(ids.grossOverride, { val: gross, ack: true });
     await this.setStateAsync(ids.netOverride, { val: net, ack: true });
   }
@@ -2417,14 +2592,12 @@ class MgSaic extends utils.Adapter {
     await this.reconcileBatteryCapacity(vin);
   }
   enqueueBatteryWork(vin, work) {
-    var _a;
     const key = vin.toLowerCase();
-    const next = ((_a = this.batteryWork.get(key)) != null ? _a : Promise.resolve()).catch(() => void 0).then(work);
+    const next = (this.batteryWork.get(key) ?? Promise.resolve()).catch(() => void 0).then(work);
     this.batteryWork.set(key, next);
     return next;
   }
   async reconcileBatteryCapacity(vin) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i;
     const key = vin.toLowerCase();
     const vehicle = this.vehicles.find((item) => item.vin.toLowerCase() === key);
     const ids = this.batteryStateIds.get(key);
@@ -2432,12 +2605,12 @@ class MgSaic extends utils.Adapter {
       return;
     }
     const raw = this.batteryRawValues.get(key);
-    const grossOverride = (_a = this.batteryGrossCapacityOverrides.get(key)) != null ? _a : 0;
-    const netOverride = (_b = this.batteryNetCapacityOverrides.get(key)) != null ? _b : 0;
-    const resolution = (0, import_battery_capacity.resolveBatteryCapacities)(vehicle, grossOverride, netOverride, raw, (_c = this.config) == null ? void 0 : _c.region);
+    const grossOverride = this.batteryGrossCapacityOverrides.get(key) ?? 0;
+    const netOverride = this.batteryNetCapacityOverrides.get(key) ?? 0;
+    const resolution = (0, import_battery_capacity.resolveBatteryCapacities)(vehicle, grossOverride, netOverride, raw, this.config?.region);
     const conflict = resolution.gross.source === "conflict" || resolution.net.source === "conflict";
     const rawKwh = (0, import_battery_capacity.scaleRawCapacityForDisplay)(raw);
-    const profileCandidates = (0, import_battery_profiles.getBatteryProfileCandidates)(vehicle, (_d = this.config) == null ? void 0 : _d.region);
+    const profileCandidates = (0, import_battery_profiles.getBatteryProfileCandidates)(vehicle, this.config?.region);
     const profileSource = resolution.profile ? [
       resolution.profile.id,
       resolution.profile.model,
@@ -2459,10 +2632,10 @@ class MgSaic extends utils.Adapter {
     const energy = (0, import_battery_capacity.calculateUsableEnergy)(resolution.net.capacityKwh, this.batterySocValues.get(key));
     const logSignature = [
       resolution.gross.source,
-      (_e = resolution.gross.capacityKwh) != null ? _e : "unknown",
+      resolution.gross.capacityKwh ?? "unknown",
       resolution.net.source,
-      (_f = resolution.net.capacityKwh) != null ? _f : "unknown",
-      (_h = (_g = resolution.profile) == null ? void 0 : _g.id) != null ? _h : ""
+      resolution.net.capacityKwh ?? "unknown",
+      resolution.profile?.id ?? ""
     ].join("|");
     if (this.batteryResolutionLogs.get(key) !== logSignature) {
       this.batteryResolutionLogs.set(key, logSignature);
@@ -2479,7 +2652,7 @@ class MgSaic extends utils.Adapter {
         vin,
         "Manual and automatic battery capacities conflict; adjust one override."
       );
-    } else if ((_i = await this.getStateAsync(ids.overrideError)) == null ? void 0 : _i.val) {
+    } else if ((await this.getStateAsync(ids.overrideError))?.val) {
       await this.setBatteryCapacityOverrideError(vin, "");
     }
     await this.setStateAsync(ids.raw, { val: rawKwh, ack: true });
@@ -2488,16 +2661,15 @@ class MgSaic extends utils.Adapter {
     await this.setStateAsync(ids.grossSource, { val: describeSource(resolution.gross.source), ack: true });
     await this.setStateAsync(ids.netSource, { val: describeSource(resolution.net.source), ack: true });
     await this.setStateAsync(ids.profileCandidates, { val: JSON.stringify(profileCandidates), ack: true });
-    await this.setStateAsync(ids.energy, { val: energy != null ? energy : null, ack: true });
+    await this.setStateAsync(ids.energy, { val: energy ?? null, ack: true });
   }
   async handleBatteryCapacityOverride(vin, state, kind) {
-    var _a, _b;
     const ids = this.batteryStateIds.get(vin.toLowerCase());
     if (!ids) {
       return;
     }
-    const gross = kind === "gross" ? state.val : (_a = this.batteryGrossCapacityOverrides.get(vin.toLowerCase())) != null ? _a : 0;
-    const net = kind === "net" ? state.val : (_b = this.batteryNetCapacityOverrides.get(vin.toLowerCase())) != null ? _b : 0;
+    const gross = kind === "gross" ? state.val : this.batteryGrossCapacityOverrides.get(vin.toLowerCase()) ?? 0;
+    const net = kind === "net" ? state.val : this.batteryNetCapacityOverrides.get(vin.toLowerCase()) ?? 0;
     if (!(0, import_battery_capacity.validBatteryCapacityOverride)(gross) || !(0, import_battery_capacity.validBatteryCapacityOverride)(net) || !(0, import_battery_capacity.validBatteryCapacityOverrides)(gross, net)) {
       await this.persistBatteryCapacityOverrides(vin);
       await this.setBatteryCapacityOverrideError(
@@ -2549,6 +2721,9 @@ class MgSaic extends utils.Adapter {
       return;
     }
     await this.createVehicleStatusObjects(vin, status);
+    if (!this.stopping) {
+      await this.updateSocFromStatus(vin, status);
+    }
     if (this.stopping) {
       return;
     }
@@ -2585,7 +2760,6 @@ class MgSaic extends utils.Adapter {
     }
   }
   async createVehicleObjects(vehicle) {
-    var _a, _b;
     if (this.stopping) {
       return;
     }
@@ -2608,7 +2782,7 @@ class MgSaic extends utils.Adapter {
       common: { name: (0, import_runtime_translations.getRuntimeName)("vehicle") },
       native: {}
     });
-    const existingName = existingDevice == null ? void 0 : existingDevice.common.name;
+    const existingName = existingDevice?.common.name;
     if (typeof existingName === "string" && [vehicle.name, vehicle.modelName, vehicle.vin].includes(existingName)) {
       await this.extendObjectAsync(deviceId, { common: { name: (0, import_runtime_translations.getRuntimeName)("vehicle") } });
     }
@@ -2797,10 +2971,10 @@ class MgSaic extends utils.Adapter {
       const currentState = await this.getStateAsync(stateId);
       if (!currentState || currentState.val === null) {
         await this.setStateAsync(stateId, {
-          val: (_b = (_a = legacyState == null ? void 0 : legacyState.val) != null ? _a : previousScheduleState == null ? void 0 : previousScheduleState.val) != null ? _b : setting.def,
+          val: legacyState?.val ?? previousScheduleState?.val ?? setting.def,
           ack: true
         });
-      } else if (typeof currentState.val === "number" && (stateObject == null ? void 0 : stateObject.common.unit) !== setting.unit) {
+      } else if (typeof currentState.val === "number" && stateObject?.common.unit !== setting.unit) {
         if (setting.id === "chargeTargetSoc" && currentState.val >= 1 && currentState.val <= 7) {
           await this.setStateAsync(stateId, { val: (currentState.val + 3) * 10, ack: true });
         }
@@ -2966,7 +3140,7 @@ class MgSaic extends utils.Adapter {
     for (const vehicle of this.vehicles) {
       const objectId = this.getVehicleObjectId(vehicle.vin);
       const timestampState = await this.getStateAsync(`vehicles.${objectId}.status.sourceTimestamp`);
-      const previousStatusTime = typeof (timestampState == null ? void 0 : timestampState.val) === "number" && Number.isFinite(timestampState.val) ? timestampState.val / 1e3 : void 0;
+      const previousStatusTime = typeof timestampState?.val === "number" && Number.isFinite(timestampState.val) ? timestampState.val / 1e3 : void 0;
       if (previousStatusTime !== void 0) {
         this.lastStatusTimes.set(vehicle.vin, previousStatusTime);
         this.lastCanonicalStatusTimes.set(vehicle.vin, previousStatusTime);
@@ -2985,8 +3159,8 @@ class MgSaic extends utils.Adapter {
       this.getStateAsync(`${rootId}.chargingRequestsToday`),
       this.getStateAsync(`${rootId}.cacheRequestsToday`)
     ]);
-    const date = typeof (dateState == null ? void 0 : dateState.val) === "string" ? dateState.val : "";
-    const count = (state) => typeof (state == null ? void 0 : state.val) === "number" && Number.isInteger(state.val) && state.val >= 0 ? state.val : 0;
+    const date = typeof dateState?.val === "string" ? dateState.val : "";
+    const count = (state) => typeof state?.val === "number" && Number.isInteger(state.val) && state.val >= 0 ? state.val : 0;
     this.pollingCoordinator.restoreDailyCounters(
       vin,
       date,
@@ -2995,7 +3169,6 @@ class MgSaic extends utils.Adapter {
     );
   }
   async updateVehiclePollingDiagnostics(vin, now = Date.now()) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l;
     const progress = this.pollingCoordinator.get(vin);
     if (!progress) {
       return;
@@ -3010,23 +3183,23 @@ class MgSaic extends utils.Adapter {
       vehicleState: current.state,
       stateSource: current.source,
       stateSince: current.stateSince,
-      lastActivity: (_a = current.lastActivity) != null ? _a : null,
-      effectiveMode: (_c = (_b = this.effectivePollingConfig) == null ? void 0 : _b.pollingMode) != null ? _c : "standard",
+      lastActivity: current.lastActivity ?? null,
+      effectiveMode: this.effectivePollingConfig?.pollingMode ?? "standard",
       effectiveLiveInterval,
-      lastLiveAttempt: (_d = current.lastLiveAttempt) != null ? _d : null,
-      lastLiveUpdate: (_e = current.lastLiveUpdate) != null ? _e : null,
-      lastCacheUpdate: (_f = current.lastCacheUpdate) != null ? _f : null,
-      lastChargingUpdate: (_g = current.lastChargingUpdate) != null ? _g : null,
-      nextLiveUpdate: (_h = current.nextLiveAt) != null ? _h : null,
+      lastLiveAttempt: current.lastLiveAttempt ?? null,
+      lastLiveUpdate: current.lastLiveUpdate ?? null,
+      lastCacheUpdate: current.lastCacheUpdate ?? null,
+      lastChargingUpdate: current.lastChargingUpdate ?? null,
+      nextLiveUpdate: current.nextLiveAt ?? null,
       nextCacheUpdate: current.nextCacheAt,
-      dataAge: (_i = this.pollingCoordinator.dataAgeSeconds(vin, now)) != null ? _i : null,
-      lastLiveReason: (_j = current.lastLiveReason) != null ? _j : "",
+      dataAge: this.pollingCoordinator.dataAgeSeconds(vin, now) ?? null,
+      lastLiveReason: current.lastLiveReason ?? "",
       liveRequestsToday: current.liveRequestsToday,
       chargingRequestsToday: current.chargingRequestsToday,
       cacheRequestsToday: current.cacheRequestsToday,
       consecutiveFailures: current.consecutiveFailures,
-      backoffUntil: (_k = current.backoffUntil) != null ? _k : null,
-      lastSkipReason: (_l = current.lastSkipReason) != null ? _l : "",
+      backoffUntil: current.backoffUntil ?? null,
+      lastSkipReason: current.lastSkipReason ?? "",
       counterDate: today
     };
     for (const [id, value] of Object.entries(values)) {
