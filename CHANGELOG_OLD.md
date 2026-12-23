@@ -1,4 +1,8 @@
 # Changelog archive
+## 0.2.0 (2026-11-28)
+
+- (Voodoo2man) Moved iSmart credentials to ioBroker's credential store; existing users must create a new Login/Password credential and re-enter their login details.
+
 ## 0.1.4 (2026-11-11)
 
 - (Voodoo2man) Corrected command-response validation, status values, charging-field handling, vehicle ID reuse, and cloud polling intervals; removed the non-informative vehicle name state.

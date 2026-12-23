@@ -164,7 +164,7 @@ The adapter is published on npm and available from ioBroker's Stable adapter rep
 </a>
 
 ## Changelog
-### **WORK IN PROGRESS**
+### 0.7.0 (2026-12-23)
 
 - (Voodoo2man) Reported repeated iSmart login rejection in ioBroker Admin System Health.
 
@@ -189,10 +189,6 @@ The adapter is published on npm and available from ioBroker's Stable adapter rep
 ### 0.3.0 (2026-11-28)
 
 - (Voodoo2man) Reported SAIC API acceptance and success results for commands through text and boolean feedback states.
-
-### 0.2.0 (2026-11-28)
-
-- (Voodoo2man) Moved iSmart credentials to ioBroker's credential store; existing users must create a new Login/Password credential and re-enter their login details.
 
 Older changelog entries are available in [CHANGELOG_OLD.md](CHANGELOG_OLD.md).
 
