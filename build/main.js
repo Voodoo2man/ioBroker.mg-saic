@@ -214,12 +214,14 @@ class MgSaic extends utils.Adapter {
         name: vehicle.name,
         modelName: vehicle.modelName,
         brandName: vehicle.brandName,
+        series: vehicle.series,
         accessCommandsSupported: (0, import_access_features.supportsAccessCommands)(
           this.effectivePollingConfig?.region,
           vehicle.series
         )
       })),
-      () => !this.stopping
+      () => !this.stopping,
+      () => this.runtimeLanguage
     );
     this.on("unload", this.onUnload.bind(this));
   }
