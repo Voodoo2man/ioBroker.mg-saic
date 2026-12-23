@@ -330,9 +330,18 @@ class MgSaic extends utils.Adapter {
 		this.on('ready', this.onReady.bind(this));
 		this.on('stateChange', this.onStateChange.bind(this));
 		this.on('message', this.onMessage.bind(this));
-		new MgDeviceManagement(this, () => this.vehicles.map(vehicle => ({
-			...vehicle, id: this.getVehicleObjectId(vehicle.vin),
-		})), () => !this.stopping);
+		new MgDeviceManagement(
+			this,
+			() =>
+				this.vehicles.map(vehicle => ({
+					id: this.getVehicleObjectId(vehicle.vin),
+					name: vehicle.name,
+					modelName: vehicle.modelName,
+					brandName: vehicle.brandName,
+					accessCommandsSupported: supportsAccessCommands(this.effectivePollingConfig?.region, vehicle.series),
+				})),
+			() => !this.stopping,
+		);
 		this.on('unload', this.onUnload.bind(this));
 	}
 
