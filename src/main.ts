@@ -1,4 +1,13 @@
 import * as utils from '@iobroker/adapter-core';
+import {
+	observeTripCharging,
+	observeTripStatus,
+	parseTripStatistics,
+	tripFuelTankLitres,
+	tripStatisticsValues,
+	tripStatisticsName,
+	type TripStatistics,
+} from './trip-statistics';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -2322,6 +2331,9 @@ class MgSaic extends utils.Adapter {
 				await this.markSocStaleUnlessFallback(vin);
 			}
 			await this.writeVehicleChargingObjects(vin, charging, series);
+			await this.recordTripCharging(vin, charging, series).catch(() =>
+				this.log.warn('Could not update charging trip statistics.'),
+			);
 			const resolvedElectricRange = resolveElectricRange(
 				series,
 				undefined,
@@ -2557,6 +2569,14 @@ class MgSaic extends utils.Adapter {
 			if (this.stopping) {
 				return;
 			}
+			if (/^vehicles\.[^.]+\.status\.trips\.tracker$/.test(id)) {
+				const saved = await this.getStateAsync(id);
+				await this.writeTripStatistics(
+					id.slice(0, -'.tracker'.length),
+					{ ...parseTripStatistics(saved?.ack ? saved.val : null), charge: null },
+					true,
+				);
+			}
 			if (!/^vehicles\.[^.]+\.status\.energy\.stateOfCharge$/.test(id)) {
 				continue;
 			}
@@ -2717,6 +2737,9 @@ class MgSaic extends utils.Adapter {
 
 	private async markStateOfChargeUnavailable(vin: string): Promise<void> {
 		await this.enqueueBatteryWork(vin, async () => {
+			await this.invalidateTripCharging(vin).catch(() =>
+				this.log.warn('Could not mark trip statistics unavailable.'),
+			);
 			await this.markSocStaleUnlessFallback(vin);
 			const prefix = `vehicles.${this.getVehicleObjectId(vin)}.status.charging.session.`;
 			const fullPrefix = `${this.namespace}.${prefix}`;
@@ -3155,6 +3178,104 @@ class MgSaic extends utils.Adapter {
 		return isPowerSavingStatusNotOlder(status.statusTime, this.lastCanonicalStatusTimes.get(vin), now);
 	}
 
+	private async tripTracker(vin: string): Promise<{ root: string; state: TripStatistics }> {
+		const root = `vehicles.${this.getVehicleObjectId(vin)}.status.trips`;
+		await this.setObjectNotExistsAsync(root, {
+			type: 'channel',
+			common: { name: tripStatisticsName('trips') },
+			native: {},
+		});
+		await this.setObjectNotExistsAsync(`${root}.tracker`, {
+			type: 'state',
+			common: {
+				name: tripStatisticsName('tracker'),
+				type: 'string',
+				role: 'json',
+				read: true,
+				write: false,
+				expert: true,
+			},
+			native: {},
+		});
+		const state = await this.getStateAsync(`${root}.tracker`);
+		return { root, state: parseTripStatistics(state?.ack ? state.val : null) };
+	}
+
+	private async recordTripCharging(vin: string, charging: SaicChargingStatus, series?: string): Promise<void> {
+		if (this.stopping) {
+			return;
+		}
+		const { root, state } = await this.tripTracker(vin);
+		const next = observeTripCharging(state, charging, series, Date.now());
+		await this.writeTripStatistics(root, next);
+	}
+
+	private async invalidateTripCharging(vin: string): Promise<void> {
+		if (this.stopping) {
+			return;
+		}
+		const { root, state } = await this.tripTracker(vin);
+		const next = {
+			...state,
+			charge: null,
+			previous: state.previous ? { ...state.previous, counters: null } : null,
+			split: null,
+		};
+		await this.writeTripStatistics(root, next);
+	}
+
+	private async recordTripStatus(vin: string, status: SaicVehicleStatus): Promise<void> {
+		if (this.stopping) {
+			return;
+		}
+		const { root, state } = await this.tripTracker(vin);
+		const key = vin.toLowerCase();
+		const ids = this.batteryStateIds.get(key);
+		const capacity = ids ? (await this.getStateAsync(ids.net))?.val : null;
+		const vehicle = this.vehicles.find(item => item.vin.toLowerCase() === key);
+		const next = observeTripStatus(
+			state,
+			status,
+			Date.now(),
+			typeof capacity === 'number' && Number.isFinite(capacity) && capacity > 0 ? capacity : null,
+			tripFuelTankLitres(vehicle?.series, this.effectivePollingConfig?.region),
+		);
+		await this.writeTripStatistics(root, next, next === state && !state.charge);
+	}
+
+	private async writeTripStatistics(root: string, state: TripStatistics, forceStale = false): Promise<void> {
+		const metadata: Record<string, [string, string?]> = {
+			lastTripDistance: ['value.distance', 'km'],
+			lastTripEfficiency: ['value', 'km/kWh'],
+			lastTripFuelEconomy: ['value', 'L/100 km'],
+			lastTripStart: ['date'],
+			lastTripEnd: ['date'],
+			efficiencySinceLastCharge: ['value', 'km/kWh'],
+			drivingEfficiencySinceLastCharge: ['value', 'km/kWh'],
+			parkedEnergySinceLastCharge: ['value.energy', 'kWh'],
+			sinceChargeUpdatedAt: ['date'],
+			sinceChargeStale: ['indicator'],
+		};
+		await this.setStateAsync(`${root}.tracker`, { val: JSON.stringify(state), ack: true });
+		for (const [field, value] of Object.entries(tripStatisticsValues(state, forceStale ? 0 : Date.now()))) {
+			if (this.stopping) {
+				return;
+			}
+			const [role, unit] = metadata[field];
+			const common: ioBroker.StateCommon = {
+				name: tripStatisticsName(field),
+				type: typeof value === 'boolean' ? 'boolean' : 'number',
+				role,
+				read: true,
+				write: false,
+				...(unit ? { unit } : {}),
+			};
+			const id = `${root}.${field}`;
+			await this.setObjectNotExistsAsync(id, { type: 'state', common, native: {} });
+			await this.setStateAsync(id, { val: value, ack: true });
+		}
+	}
+
 	private async createCanonicalVehicleStatusObjects(
 		vin: string,
 		status: SaicVehicleStatus,
@@ -3166,6 +3287,11 @@ class MgSaic extends utils.Adapter {
 		await this.createVehicleStatusObjects(vin, status);
 		if (!this.stopping) {
 			await this.updateSocFromStatus(vin, status);
+		}
+		if (!this.stopping) {
+			await this.enqueueBatteryWork(vin, () => this.recordTripStatus(vin, status)).catch(() =>
+				this.log.warn('Could not update trip statistics.'),
+			);
 		}
 		if (this.stopping) {
 			return;
@@ -3237,6 +3363,9 @@ class MgSaic extends utils.Adapter {
 		await this.delObjectAsync(`${deviceId}.name`);
 		await this.ensureVehicleChargingGroups(vehicle.vin);
 		await this.ensureBatteryCapacityStates(vehicle);
+		await this.tripTracker(vehicle.vin)
+			.then(({ root, state }) => this.writeTripStatistics(root, state, true))
+			.catch(() => this.log.warn('Could not initialize trip statistics.'));
 		const commandsId = `${deviceId}.commands`;
 		await this.setObjectNotExistsAsync(commandsId, {
 			type: 'channel',

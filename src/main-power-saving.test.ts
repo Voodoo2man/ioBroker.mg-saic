@@ -837,6 +837,44 @@ describe('battery capacity state integration', () => {
 		expect(runtimeStates.get(available)?.val).to.equal(null);
 	});
 
+	it('publishes trip statistics for an observed drive independently per vehicle without API calls', async () => {
+		const vin = 'TEST-TRIP';
+		const other = 'TEST-OTHER';
+		const { adapter, calls, runtimeStates } = createHarness([vin, other]);
+		adapter.vehicles = [
+			{ vin, series: 'EH32' },
+			{ vin: other, series: 'EH32' },
+		];
+		const prototype = Object.getPrototypeOf(adapter) as PowerSavingAdapterHarness;
+		adapter.createVehicleChargingObjects = prototype.createVehicleChargingObjects.bind(adapter);
+		adapter.createCanonicalVehicleStatusObjects = prototype.createCanonicalVehicleStatusObjects.bind(adapter);
+		const at = Math.floor(Date.now() / 1000) - 30;
+		for (const [seconds, mode, distance, energy] of [
+			[0, 0, 0, 0],
+			[10, 2, 1, 0.2],
+			[20, 0, 10, 2],
+		]) {
+			await adapter.createVehicleChargingObjects(
+				vin,
+				{
+					chrgMgmtData: { bmsChrgSts: 0, bmsPackSOCDsp: 700 },
+					rvsChargeStatus: { mileageSinceLastCharge: distance * 10, powerUsageSinceLastCharge: energy * 10 },
+				},
+				'EH32',
+			);
+			await adapter.createCanonicalVehicleStatusObjects(
+				vin,
+				{ statusTime: at + seconds, basicVehicleStatus: { powerMode: mode, mileage: 10_000 + distance * 10 } },
+				'live',
+			);
+		}
+		const base = `vehicles.${vin}.status.trips`;
+		expect(runtimeStates.get(`${base}.lastTripDistance`)).to.deep.equal({ val: 10, ack: true });
+		expect(runtimeStates.get(`${base}.lastTripEfficiency`)?.val).to.equal(5);
+		expect(runtimeStates.has(`vehicles.${other}.status.trips.lastTripDistance`)).to.equal(false);
+		expect(calls).to.deep.equal({ cache: 0, charging: 0, live: 0 });
+	});
+
 	it('uses fresh timestamped EU MG4 fallback, prefers BMS and retains a stale value after failures and restart', async () => {
 		const vin = 'TEST-VIN-1';
 		const vehicle: SaicVehicle = { vin, series: 'EH32MCE S' };
