@@ -23,14 +23,14 @@ function harness(): {
 	values: Map<string, ioBroker.State>;
 	writes: Array<[string, unknown]>;
 	objects: Map<string, ioBroker.StateObject>;
-	vehicles: Array<{ id: string; name: string; accessCommandsSupported: boolean }>;
+	vehicles: Array<{ id: string; name: string; accessCommandsSupported: boolean; series?: string }>;
 	setAvailable: (value: boolean) => void;
 } {
 	const objects = new Map<string, ioBroker.StateObject>();
 	const values = new Map<string, ioBroker.State>([['info.connection', state(true)]]);
 	const writes: Array<[string, unknown]> = [];
 	let available = true;
-	const vehicles = [{ id: 'ID', name: 'Test vehicle', accessCommandsSupported: true }];
+	const vehicles = [{ id: 'ID', name: 'Test vehicle', accessCommandsSupported: true, series: 'EH32' }];
 	const add = (suffix: string, common: Partial<ioBroker.StateCommon>, val: ioBroker.StateValue): void => {
 		const id = root + suffix;
 		objects.set(id, {
@@ -90,7 +90,7 @@ describe('MG-SAIC Device Manager', () => {
 		});
 		expect(count).to.equal(1);
 		expect(devices[0].name).to.equal('Test vehicle');
-		expect(devices[0].controls?.map(c => c.id)).to.deep.equal([
+		expect(devices[0].controls?.filter(c => c.type !== 'group').map(c => c.id)).to.deep.equal([
 			'status.energy.stateOfCharge',
 			'status.energy.stateOfChargeStale',
 		]);
@@ -109,26 +109,34 @@ describe('MG-SAIC Device Manager', () => {
 		expect((await dm.info('ID')).actions).to.have.length(0);
 		vehicles[0].accessCommandsSupported = true;
 		const action = (await dm.info('ID')).actions?.[0];
-		expect(action?.id).to.equal('commands.access.closeBoot');
+		expect(action?.id).to.equal('vehicleAccess');
+		expect(action?.inputBefore?.options?.map(option => option.value)).to.deep.equal([
+			'',
+			'commands.access.closeBoot',
+		]);
 		if (!action || !('handler' in action) || !action.handler) {
 			throw new Error('Missing handler');
 		}
-		await action.handler('ID', dialog(false));
-		await action.handler('unrelated', dialog(true));
+		await action.handler('ID', dialog(false), { value: 'commands.access.closeBoot' });
+		await action.handler('ID', dialog(true), { value: 'commands.access.invalid' });
+		await action.handler('ID', dialog(true), { value: '' });
+		await action.handler('unrelated', dialog(true), { value: 'commands.access.closeBoot' });
 		await action.handler(
 			'ID',
 			dialog(true, () => {
 				vehicles[0].accessCommandsSupported = false;
 			}),
+			{ value: 'commands.access.closeBoot' },
 		);
 		vehicles[0].accessCommandsSupported = true;
 		await action.handler(
 			'ID',
 			dialog(true, () => values.set(`${root}commands.access.powerTailgateEnabled`, state(false))),
+			{ value: 'commands.access.closeBoot' },
 		);
 		expect(writes).to.deep.equal([]);
 		values.set(`${root}commands.access.powerTailgateEnabled`, state(true));
-		await action.handler('ID', dialog(true));
+		await action.handler('ID', dialog(true), { value: 'commands.access.closeBoot' });
 		expect(writes).to.deep.equal([[`${root}commands.access.closeBoot`, { val: true, ack: false }]]);
 	});
 
@@ -146,7 +154,7 @@ describe('MG-SAIC Device Manager', () => {
 			},
 			80,
 		);
-		const control = (await dm.info('ID')).controls?.[0];
+		const control = (await dm.info('ID')).controls?.find(c => c.type !== 'group');
 		if (!control?.handler) {
 			throw new Error('Missing handler');
 		}
@@ -173,8 +181,8 @@ describe('MG-SAIC Device Manager', () => {
 		objects.get(root + suffix)!.native.climateCapability = true;
 		expect((await dm.info('ID')).controls).to.have.length(0);
 		values.set(root + suffix, { ...state(false), ts: Date.now() });
-		const control = (await dm.info('ID')).controls?.[0];
-		expect(control?.stateId).to.equal(undefined);
+		const control = (await dm.info('ID')).controls?.find(c => c.type !== 'group');
+		expect(control?.stateId).to.equal(`${namespace}.${root}${suffix}`);
 		if (!control?.handler) {
 			throw new Error('Missing handler');
 		}
@@ -191,8 +199,58 @@ describe('MG-SAIC Device Manager', () => {
 		add('commands.heating.passengerSeatHeatLevel', { type: 'number', role: 'level', min: 0, max: 3 }, 1);
 		add('status.climate.frontLeftSeatHeatLevel', { type: 'number', role: 'value', write: false }, 2);
 		const controls = (await dm.info('ID')).controls ?? [];
-		expect(controls.map(control => control.id)).to.deep.equal(['status.climate.frontLeftSeatHeatLevel']);
+		expect(controls.filter(control => control.type !== 'group').map(control => control.id)).to.deep.equal([
+			'status.climate.frontLeftSeatHeatLevel',
+		]);
 		expect(writes).to.deep.equal([]);
+	});
+
+	it('groups important controls, keeps just one access menu, and gives card indicators native visibility choices', async () => {
+		const { dm, add, writes } = harness();
+		add('status.energy.stateOfCharge', { type: 'number', write: false, unit: '%' }, 82);
+		add('status.energy.fuelRangeElec', { type: 'number', write: false, unit: 'km' }, 216);
+		add('status.energy.fuelRange', { type: 'number', write: false, unit: 'km' }, 216);
+		add('status.climate.interiorTemperature', { type: 'number', write: false, unit: '°C' }, null);
+		add('status.access.lockStatus', { write: false }, false);
+		add('polling.vehicleState', { type: 'string', write: false }, 'parked');
+		add('commands.charging.chargingStart', {}, false);
+		add('commands.charging.chargingStop', {}, false);
+		add('commands.access.lock', {}, false);
+		add('commands.access.unlock', {}, false);
+		const result = await dm.info('ID');
+		expect(result.actions?.map(a => a.id)).to.deep.equal(['vehicleAccess']);
+		expect(result.controls?.filter(c => c.type === 'group').map(c => c.id)).to.deep.equal([
+			'climate',
+			'charging',
+			'vehicle',
+		]);
+		expect(result.controls?.find(c => c.id === 'commands.charging.chargingStart')?.type).to.equal('button');
+		expect(result.controls?.find(c => c.id === 'status.energy.fuelRange')).to.equal(undefined);
+		expect(result.controls?.find(c => c.id === 'status.climate.interiorTemperature')?.state?.val).to.equal('—');
+		expect(result.controls?.find(c => c.id === 'polling.vehicleState')?.state?.val).to.equal('Parked');
+		expect(result.controls?.find(c => c.id === 'status.access.lockStatus')?.textFalse).to.deep.equal({
+			en: 'No',
+			de: 'Nein',
+		});
+		expect(result.indicators?.find(i => i.id === 'status.energy.fuelRangeElec')).to.include({
+			configurable: true,
+			defaultVisible: true,
+			icon: 'lines',
+		});
+		expect(result.indicators?.find(i => i.id === 'status.climate.interiorTemperature')).to.include({
+			configurable: true,
+			defaultVisible: false,
+		});
+		expect(writes).to.deep.equal([]);
+		const start = result.controls?.find(c => c.id === 'commands.charging.chargingStart');
+		if (!start?.handler) {
+			throw new Error('Missing start button');
+		}
+		const ctx = {} as Parameters<typeof start.handler>[3];
+		await start.handler('ID', start.id, false, ctx);
+		expect(writes).to.deep.equal([]);
+		await start.handler('ID', start.id, true, ctx);
+		expect(writes).to.deep.equal([[root + start.id, { val: true, ack: false }]]);
 	});
 
 	it('validates finite values, bools and string enums without coercion', () => {

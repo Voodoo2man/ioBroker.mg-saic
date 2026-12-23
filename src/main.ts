@@ -340,6 +340,7 @@ class MgSaic extends utils.Adapter {
 					name: vehicle.name,
 					modelName: vehicle.modelName,
 					brandName: vehicle.brandName,
+					series: vehicle.series,
 					accessCommandsSupported: supportsAccessCommands(
 						this.effectivePollingConfig?.region,
 						vehicle.series,
