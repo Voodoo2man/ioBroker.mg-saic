@@ -185,6 +185,16 @@ describe('MG-SAIC Device Manager', () => {
 		expect((await dm.info('ID')).controls).to.have.length(0);
 	});
 
+	it('shows reported front seat levels without exposing legacy paired seat writes', async () => {
+		const { dm, add, writes } = harness();
+		add('commands.heating.driverSeatHeatLevel', { type: 'number', role: 'level', min: 0, max: 3 }, 2);
+		add('commands.heating.passengerSeatHeatLevel', { type: 'number', role: 'level', min: 0, max: 3 }, 1);
+		add('status.climate.frontLeftSeatHeatLevel', { type: 'number', role: 'value', write: false }, 2);
+		const controls = (await dm.info('ID')).controls ?? [];
+		expect(controls.map(control => control.id)).to.deep.equal(['status.climate.frontLeftSeatHeatLevel']);
+		expect(writes).to.deep.equal([]);
+	});
+
 	it('validates finite values, bools and string enums without coercion', () => {
 		const common = {
 			name: 'mode',

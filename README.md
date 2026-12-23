@@ -42,7 +42,7 @@ The adapter does not import previously saved native login or password values. On
 
 ### Device Manager
 
-Open **Device Manager** in ioBroker Admin and select the MG-SAIC instance. Each known vehicle has its own card with the available battery, range, charging, climate and vehicle-status data. Open a vehicle to view supported controls. Momentary vehicle commands require confirmation in the Device Manager; controls use the adapter's existing state and command handlers, not separate SAIC requests. The last-command fields report API acceptance, not independent evidence that the vehicle physically completed the action. The Device Manager does not poll the vehicle itself. Unsupported controls are not offered, and unavailable or stale readings must not be interpreted as a fresh observation.
+Open **Device Manager** in ioBroker Admin and select the MG-SAIC instance. Each known vehicle has its own card with the available battery, range, charging, climate and vehicle-status data. Open a vehicle to view supported controls. Momentary vehicle commands require confirmation in the Device Manager; controls use the adapter's existing state and command handlers, not separate SAIC requests. The last-command fields report API acceptance, not independent evidence that the vehicle physically completed the action. The Device Manager does not poll the vehicle itself. Reported seat-heating levels are read-only in Device Manager; use the new model-aware switches for remote operation. Legacy writable seat-level states are retained for existing scripts. Unsupported controls are not offered, and unavailable or stale readings must not be interpreted as a fresh observation.
 
 ### Climate, heating and vehicle access
 

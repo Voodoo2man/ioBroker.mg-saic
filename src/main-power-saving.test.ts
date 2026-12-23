@@ -1010,7 +1010,7 @@ describe('battery capacity state integration', () => {
 			return Promise.resolve();
 		};
 		const ts = Math.floor(Date.now() / 1000) - 10;
-		const snapshot = (timestamp: number, left: number) => ({
+		const snapshot = (timestamp: number, left: number): SaicVehicleStatus => ({
 			statusTime: timestamp,
 			basicVehicleStatus: { remoteClimateStatus: 5, frontLeftSeatHeatLevel: left, frontRightSeatHeatLevel: 0 },
 		});
