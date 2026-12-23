@@ -141,8 +141,9 @@ export function observeTripCharging(
 	const km = readCounter('mileageSinceLastCharge');
 	const kwh = readCounter('powerUsageSinceLastCharge');
 	const chargingStatus = getChargingFieldValue(charging.chrgMgmtData, 'bmsChrgSts');
-	// HA's confirmed active charging/V2L codes. Unknown charging status cannot be assumed parked.
-	const active = !bounded(chargingStatus, 0, 255) || [1, 3, 10, 12, 13].includes(chargingStatus);
+	// HA a7a76a8 sensor.py _INACTIVE_CHARGING_STATUSES: only 0 and 5 are confirmed inactive.
+	// All other or unknown statuses are unsuitable for trip energy accounting.
+	const active = chargingStatus !== 0 && chargingStatus !== 5;
 	return {
 		...state,
 		charge: {

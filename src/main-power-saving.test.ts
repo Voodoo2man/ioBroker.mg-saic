@@ -916,6 +916,11 @@ describe('battery capacity state integration', () => {
 			await adapter.createCanonicalVehicleStatusObjects(
 				vin,
 				{ statusTime: at + seconds, basicVehicleStatus: { powerMode: mode, mileage: 10_000 + distance * 10 } },
+				'cached',
+			);
+			await adapter.createCanonicalVehicleStatusObjects(
+				vin,
+				{ statusTime: at + seconds, basicVehicleStatus: { powerMode: mode, mileage: 10_000 + distance * 10 } },
 				'live',
 			);
 		}
@@ -923,6 +928,19 @@ describe('battery capacity state integration', () => {
 		expect(runtimeStates.get(`${base}.lastTripDistance`)).to.deep.equal({ val: 10, ack: true });
 		expect(runtimeStates.get(`${base}.lastTripEfficiency`)?.val).to.equal(5);
 		expect(runtimeStates.has(`vehicles.${other}.status.trips.lastTripDistance`)).to.equal(false);
+		// Simulate standard-mode mileage synthesized from a separate cached report.
+		await adapter.createCanonicalVehicleStatusObjects(
+			vin,
+			{ statusTime: at + 21, basicVehicleStatus: { powerMode: 2, mileage: 10100 } },
+			'live',
+		);
+		await adapter.createCanonicalVehicleStatusObjects(
+			vin,
+			{ statusTime: at + 22, basicVehicleStatus: { powerMode: 0, mileage: 10300 } },
+			'live',
+			{ statusTime: at + 22, basicVehicleStatus: { powerMode: 0 } },
+		);
+		expect(runtimeStates.get(`${base}.lastTripDistance`)?.val).to.equal(10);
 		expect(calls).to.deep.equal({ cache: 0, charging: 0, live: 0 });
 	});
 

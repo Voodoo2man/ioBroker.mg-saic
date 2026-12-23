@@ -1295,6 +1295,7 @@ class MgSaic extends utils.Adapter {
 						statusErrors.push(`Ignored older live status for ${vehicle.vin}`);
 						continue;
 					}
+					const originalTripStatus = status;
 					if (status.basicVehicleStatus.mileage === undefined) {
 						try {
 							await this.restorePollingCounters(vehicle.vin, Date.now());
@@ -1338,7 +1339,7 @@ class MgSaic extends utils.Adapter {
 						if (EXPOSE_SOURCE_STATUS_DATAPOINTS) {
 							await this.createVehicleStatusObjects(vehicle.vin, status, 'liveStatus', 'liveStatus');
 						}
-						await this.createCanonicalVehicleStatusObjects(vehicle.vin, status, 'live');
+						await this.createCanonicalVehicleStatusObjects(vehicle.vin, status, 'live', originalTripStatus);
 						if (!this.stopping && status.statusTime !== undefined) {
 							this.lastStatusTimes.set(vehicle.vin, status.statusTime);
 							if (
@@ -3619,6 +3620,7 @@ class MgSaic extends utils.Adapter {
 		vin: string,
 		status: SaicVehicleStatus,
 		source: 'live' | 'cached',
+		originalTripStatus: SaicVehicleStatus = status,
 	): Promise<void> {
 		if (this.stopping || !isVehicleStatusNotOlder(status.statusTime, this.lastCanonicalStatusTimes.get(vin))) {
 			return;
@@ -3631,10 +3633,18 @@ class MgSaic extends utils.Adapter {
 		if (!this.stopping) {
 			await this.updateSocFromStatus(vin, status);
 		}
+		// Cached status is frequently published before charging and live status in power-saving polling.
+		// Only count the live, original report; cache-only periods cannot be reconstructed.
 		if (!this.stopping) {
-			await this.enqueueBatteryWork(vin, () => this.recordTripStatus(vin, status)).catch(() =>
-				this.log.warn('Could not update trip statistics.'),
-			);
+			await this.enqueueBatteryWork(vin, async () => {
+				if (source === 'live') {
+					await this.recordTripStatus(vin, originalTripStatus);
+				} else {
+					// Refresh freshness without recording a trip observation or consuming a pending charge sample.
+					const { root, state } = await this.tripTracker(vin);
+					await this.writeTripStatistics(root, state);
+				}
+			}).catch(() => this.log.warn('Could not update trip statistics.'));
 		}
 		if (this.stopping) {
 			return;

@@ -122,11 +122,15 @@ describe('Trip statistics', () => {
 		});
 	});
 	it('suppresses charging data while charging or unknown and rejects malformed persisted data', () => {
-		const state = sample(emptyTripStatistics(), 0, 0, 10, 5, 50, 1);
-		expect(tripStatisticsValues(state, now)).to.include({
-			efficiencySinceLastCharge: null,
-			sinceChargeStale: true,
-		});
+		for (const status of [1, 3, 10, 12, 13, 14, 255]) {
+			const state = sample(emptyTripStatistics(), 0, 0, 10, 5, 50, status);
+			expect(tripStatisticsValues(state, now)).to.include({
+				efficiencySinceLastCharge: null,
+				sinceChargeStale: true,
+			});
+		}
+		const finished = sample(emptyTripStatistics(), 0, 0, 10, 5, 50, 5);
+		expect(tripStatisticsValues(finished, now).efficiencySinceLastCharge).to.equal(2);
 		expect(parseTripStatistics('{"version":1}')).to.deep.equal(emptyTripStatistics());
 		expect(tripFuelTankLitres('ZP22 EU', 'EU')).to.equal(36);
 		expect(tripFuelTankLitres('AS33P', 'EU')).to.equal(null);
