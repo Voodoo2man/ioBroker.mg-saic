@@ -11,6 +11,7 @@ import {
 } from './trip-statistics';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { MgDeviceManagement } from './mg-device-management';
 import { dirname, join } from 'node:path';
 import {
 	DEFAULT_POLL_INTERVAL_SECONDS,
@@ -317,6 +318,9 @@ class MgSaic extends utils.Adapter {
 		this.on('ready', this.onReady.bind(this));
 		this.on('stateChange', this.onStateChange.bind(this));
 		this.on('message', this.onMessage.bind(this));
+		new MgDeviceManagement(this, () => this.vehicles.map(vehicle => ({
+			...vehicle, id: this.getVehicleObjectId(vehicle.vin),
+		})), () => !this.stopping);
 		this.on('unload', this.onUnload.bind(this));
 	}
 
