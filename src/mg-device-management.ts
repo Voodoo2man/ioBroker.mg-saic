@@ -1,4 +1,6 @@
 import type { AdapterInstance } from '@iobroker/adapter-core';
+import { getRuntimeName, getChargingFieldName, supportedLanguages, type LocalizedName } from './runtime-translations';
+import { getVehicleStatusMetadata } from './status-metadata';
 import {
 	DeviceManagement,
 	type DeviceInfo,
@@ -20,69 +22,298 @@ interface ManagedVehicle {
 
 /** Fixed allowlist: never let the GUI submit an arbitrary ioBroker state ID. */
 type Group = 'climate' | 'charging' | 'vehicle' | 'diagnosis';
-const tr = (en: string, de: string): ioBroker.StringOrTranslated => ({ en, de });
+// Existing adapter translations supply all eleven locales. Keep short card labels in EN/DE.
+const rt = (key: string, en: string, de: string): LocalizedName => ({ ...getRuntimeName(key), en, de });
+const ct = (key: string, en: string, de: string): LocalizedName => ({ ...getChargingFieldName(key), en, de });
+const vt = (key: string, en: string, de: string): LocalizedName => ({ ...getVehicleStatusMetadata(key).name, en, de });
+const tr = (
+	en: string,
+	de: string,
+	ru: string,
+	pt: string,
+	nl: string,
+	fr: string,
+	it: string,
+	es: string,
+	pl: string,
+	uk: string,
+	zh: string,
+): LocalizedName => ({ en, de, ru, pt, nl, fr, it, es, pl, uk, 'zh-cn': zh });
 const GROUPS: Record<Group, ioBroker.StringOrTranslated> = {
-	climate: tr('Climate', 'Klima'),
-	charging: tr('Charging', 'Laden'),
-	vehicle: tr('Vehicle', 'Fahrzeug'),
-	diagnosis: tr('Diagnostics', 'Diagnose'),
+	climate: rt('commandGroup_climate', 'Climate', 'Klima'),
+	charging: rt('commandGroup_charging', 'Charging', 'Laden'),
+	vehicle: rt('commandGroup_vehicle', 'Vehicle', 'Fahrzeug'),
+	diagnosis: tr(
+		'Diagnostics',
+		'Diagnose',
+		'Диагностика',
+		'Diagnóstico',
+		'Diagnostiek',
+		'Diagnostic',
+		'Diagnostica',
+		'Diagnóstico',
+		'Diagnostyka',
+		'Діагностика',
+		'诊断',
+	),
 };
 const READ_FIELDS = {
-	'status.energy.stateOfCharge': ['charging', tr('Battery', 'Akku')],
-	'status.energy.stateOfChargeStale': ['diagnosis', tr('Battery value outdated', 'Akkuwert veraltet')],
-	'status.energy.fuelRangeElec': ['vehicle', tr('Electric range', 'E-Reichweite')],
-	'status.energy.fuelRange': ['vehicle', tr('Fuel range', 'Kraftstoff-Reichweite')],
-	'status.charging.session.realtimePower': ['charging', tr('Power', 'Leistung')],
-	'status.climate.climateMode': ['climate', tr('Current mode', 'Aktueller Modus')],
-	'status.climate.interiorTemperature': ['climate', tr('Inside', 'Innen')],
-	'status.climate.exteriorTemperature': ['climate', tr('Outside', 'Außen')],
-	'status.climate.frontLeftSeatHeatLevel': ['climate', tr('Left front seat level', 'Sitz vorne links · Stufe')],
-	'status.climate.frontRightSeatHeatLevel': ['climate', tr('Right front seat level', 'Sitz vorne rechts · Stufe')],
-	'status.climate.secondRowLeftSeatHeatLevel': ['climate', tr('Left rear seat level', 'Sitz hinten links · Stufe')],
+	'status.energy.stateOfCharge': ['charging', ct('stateOfCharge', 'Battery', 'Akku')],
+	'status.energy.stateOfChargeStale': [
+		'diagnosis',
+		ct('stateOfChargeStale', 'Battery value outdated', 'Akkuwert veraltet'),
+	],
+	'status.energy.fuelRangeElec': ['vehicle', ct('fuelRangeElec', 'Electric range', 'E-Reichweite')],
+	'status.energy.fuelRange': ['vehicle', vt('fuelRange', 'Fuel range', 'Kraftstoff-Reichweite')],
+	'status.charging.session.realtimePower': ['charging', ct('realtimePower', 'Power', 'Leistung')],
+	'status.climate.climateMode': ['climate', rt('climateMode', 'Current mode', 'Aktueller Modus')],
+	'status.climate.interiorTemperature': ['climate', vt('interiorTemperature', 'Inside', 'Innen')],
+	'status.climate.exteriorTemperature': ['climate', vt('exteriorTemperature', 'Outside', 'Außen')],
+	'status.climate.frontLeftSeatHeatLevel': [
+		'climate',
+		vt('frontLeftSeatHeatLevel', 'Left front seat level', 'Sitz vorne links · Stufe'),
+	],
+	'status.climate.frontRightSeatHeatLevel': [
+		'climate',
+		vt('frontRightSeatHeatLevel', 'Right front seat level', 'Sitz vorne rechts · Stufe'),
+	],
+	'status.climate.secondRowLeftSeatHeatLevel': [
+		'climate',
+		vt('secondRowLeftSeatHeatLevel', 'Left rear seat level', 'Sitz hinten links · Stufe'),
+	],
 	'status.climate.secondRowRightSeatHeatLevel': [
 		'climate',
-		tr('Right rear seat level', 'Sitz hinten rechts · Stufe'),
+		vt('secondRowRightSeatHeatLevel', 'Right rear seat level', 'Sitz hinten rechts · Stufe'),
 	],
-	'status.climate.steeringHeatLevel': ['climate', tr('Steering wheel heat level', 'Lenkradheizung · Stufe')],
-	'status.charging.session.batteryHeatingActive': ['charging', tr('Battery heating', 'Akkuheizung')],
-	'status.access.ventilationRequested': ['vehicle', tr('Ventilation requested', 'Lüftung angefordert')],
-	'status.access.lockStatus': ['vehicle', tr('Doors locked', 'Türen verriegelt')],
-	'status.access.bootStatus': ['vehicle', tr('Boot open', 'Kofferraum offen')],
-	'status.tires.tyrePressureLow': ['vehicle', tr('Low tyre pressure', 'Reifendruck niedrig')],
-	'polling.vehicleState': ['vehicle', tr('Status', 'Status')],
-	'commands.lastCommand': ['diagnosis', tr('Last command', 'Letzter Befehl')],
-	'commands.lastCommandSucceeded': ['diagnosis', tr('Command successful', 'Befehl erfolgreich')],
+	'status.climate.steeringHeatLevel': [
+		'climate',
+		vt('steeringHeatLevel', 'Steering wheel heat level', 'Lenkradheizung · Stufe'),
+	],
+	'status.charging.session.batteryHeatingActive': [
+		'charging',
+		rt('batteryHeatingActive', 'Battery heating', 'Akkuheizung'),
+	],
+	'status.access.ventilationRequested': [
+		'vehicle',
+		rt('ventilationRequested', 'Ventilation requested', 'Lüftung angefordert'),
+	],
+	'status.access.lockStatus': ['vehicle', vt('lockStatus', 'Doors locked', 'Türen verriegelt')],
+	'status.access.bootStatus': ['vehicle', vt('bootStatus', 'Boot open', 'Kofferraum offen')],
+	'status.tires.tyrePressureLow': ['vehicle', rt('tyrePressureLow', 'Low tyre pressure', 'Reifendruck niedrig')],
+	'polling.vehicleState': ['vehicle', rt('vehicleState', 'Status', 'Status')],
+	'commands.lastCommand': ['diagnosis', rt('lastCommand', 'Last command', 'Letzter Befehl')],
+	'commands.lastCommandSucceeded': [
+		'diagnosis',
+		rt('lastCommandSucceeded', 'Command successful', 'Befehl erfolgreich'),
+	],
 } satisfies Record<string, [Group, ioBroker.StringOrTranslated]>;
 const EDIT_FIELDS = {
-	'commands.climate.climateTemperature': ['climate', tr('Target temperature', 'Solltemperatur')],
-	'commands.climate.climateMode': ['climate', tr('Mode', 'Modus')],
+	'commands.climate.climateTemperature': [
+		'climate',
+		rt('climateTemperature', 'Target temperature', 'Solltemperatur'),
+	],
+	'commands.climate.climateMode': ['climate', rt('climateMode', 'Mode', 'Modus')],
 	// Avoid repeating climate on/off if a mode selection is available.
-	'commands.climate.airConditioning': ['climate', tr('Air conditioning', 'Klimaanlage')],
-	'commands.climate.frontDefrostSwitch': ['climate', tr('Front defrost', 'Frontscheibenheizung')],
-	'commands.heating.rearDefrostSwitch': ['climate', tr('Rear defrost', 'Heckscheibenheizung')],
-	'commands.heating.steeringHeatSwitch': ['climate', tr('Steering wheel', 'Lenkradheizung')],
-	'commands.heating.frontLeftSeatSwitch': ['climate', tr('Front left seat', 'Sitz vorne links')],
-	'commands.heating.frontRightSeatSwitch': ['climate', tr('Front right seat', 'Sitz vorne rechts')],
-	'commands.heating.rearLeftSeatSwitch': ['climate', tr('Rear left seat', 'Sitz hinten links')],
-	'commands.heating.rearRightSeatSwitch': ['climate', tr('Rear right seat', 'Sitz hinten rechts')],
-	'commands.charging.chargeTargetSoc': ['charging', tr('Charge target', 'Ladeziel')],
-	'commands.charging.chargingCurrentLimit': ['charging', tr('Current limit', 'Maximaler Ladestrom')],
+	'commands.climate.airConditioning': ['climate', rt('airConditioning', 'Air conditioning', 'Klimaanlage')],
+	'commands.climate.frontDefrostSwitch': [
+		'climate',
+		rt('frontDefrostSwitch', 'Front defrost', 'Frontscheibenheizung'),
+	],
+	'commands.heating.rearDefrostSwitch': ['climate', rt('rearDefrostSwitch', 'Rear defrost', 'Heckscheibenheizung')],
+	'commands.heating.steeringHeatSwitch': ['climate', rt('steeringHeatSwitch', 'Steering wheel', 'Lenkradheizung')],
+	'commands.heating.frontLeftSeatSwitch': [
+		'climate',
+		rt('frontLeftSeatSwitch', 'Front left seat', 'Sitz vorne links'),
+	],
+	'commands.heating.frontRightSeatSwitch': [
+		'climate',
+		rt('frontRightSeatSwitch', 'Front right seat', 'Sitz vorne rechts'),
+	],
+	'commands.heating.rearLeftSeatSwitch': ['climate', rt('rearLeftSeatSwitch', 'Rear left seat', 'Sitz hinten links')],
+	'commands.heating.rearRightSeatSwitch': [
+		'climate',
+		rt('rearRightSeatSwitch', 'Rear right seat', 'Sitz hinten rechts'),
+	],
+	'commands.charging.chargeTargetSoc': ['charging', rt('chargeTargetSoc', 'Charge target', 'Ladeziel')],
+	'commands.charging.chargingCurrentLimit': [
+		'charging',
+		rt('chargingCurrentLimit', 'Current limit', 'Maximaler Ladestrom'),
+	],
 } satisfies Record<string, [Group, ioBroker.StringOrTranslated]>;
 const VEHICLE_STATES = {
-	unknown: tr('Unknown', 'Unbekannt'),
-	active: tr('Active', 'Aktiv'),
-	driving: tr('Driving', 'Fahrt'),
-	charging: tr('Charging', 'Lädt'),
-	afterShutdown: tr('After shutdown', 'Nachlauf'),
-	parked: tr('Parked', 'Geparkt'),
-	unreachable: tr('Unreachable', 'Nicht erreichbar'),
+	unknown: tr(
+		'Unknown',
+		'Unbekannt',
+		'Неизвестно',
+		'Desconhecido',
+		'Onbekend',
+		'Inconnu',
+		'Sconosciuto',
+		'Desconocido',
+		'Nieznany',
+		'Невідомо',
+		'未知',
+	),
+	active: tr(
+		'Active',
+		'Aktiv',
+		'Активен',
+		'Ativo',
+		'Actief',
+		'Actif',
+		'Attivo',
+		'Activo',
+		'Aktywny',
+		'Активний',
+		'活动',
+	),
+	driving: rt('driving', 'Driving', 'Fahrt'),
+	charging: tr(
+		'Charging',
+		'Lädt',
+		'Заряжается',
+		'A carregar',
+		'Laadt op',
+		'En charge',
+		'In carica',
+		'Cargando',
+		'Ładowanie',
+		'Заряджається',
+		'充电中',
+	),
+	afterShutdown: tr(
+		'After shutdown',
+		'Nachlauf',
+		'После выключения',
+		'Após desligar',
+		'Na uitschakelen',
+		'Après arrêt',
+		'Dopo spegnimento',
+		'Tras apagar',
+		'Po wyłączeniu',
+		'Після вимкнення',
+		'关闭后',
+	),
+	parked: tr(
+		'Parked',
+		'Geparkt',
+		'На парковке',
+		'Estacionado',
+		'Geparkeerd',
+		'Stationné',
+		'Parcheggiato',
+		'Estacionado',
+		'Zaparkowany',
+		'Припарковано',
+		'已停车',
+	),
+	unreachable: tr(
+		'Unreachable',
+		'Nicht erreichbar',
+		'Недоступен',
+		'Inacessível',
+		'Onbereikbaar',
+		'Injoignable',
+		'Non raggiungibile',
+		'Inaccesible',
+		'Nieosiągalny',
+		'Недоступний',
+		'无法连接',
+	),
 };
 const CLIMATE_MODES: Record<string, ioBroker.StringOrTranslated> = {
-	off: tr('Off', 'Aus'),
-	cool: tr('Cooling', 'Kühlen'),
-	heat: tr('Heating', 'Heizen'),
-	heat_cool: tr('Automatic', 'Automatik'),
-	fan_only: tr('Ventilation', 'Lüftung'),
+	off: tr('Off', 'Aus', 'Выкл.', 'Desligado', 'Uit', 'Arrêt', 'Spento', 'Apagado', 'Wył.', 'Вимкнено', '关闭'),
+	cool: tr(
+		'Cooling',
+		'Kühlen',
+		'Охлаждение',
+		'Arrefecimento',
+		'Koelen',
+		'Refroidissement',
+		'Raffreddamento',
+		'Refrigeración',
+		'Chłodzenie',
+		'Охолодження',
+		'制冷',
+	),
+	heat: tr(
+		'Heating',
+		'Heizen',
+		'Обогрев',
+		'Aquecimento',
+		'Verwarmen',
+		'Chauffage',
+		'Riscaldamento',
+		'Calefacción',
+		'Ogrzewanie',
+		'Обігрів',
+		'加热',
+	),
+	heat_cool: tr(
+		'Automatic',
+		'Automatik',
+		'Авто',
+		'Automático',
+		'Automatisch',
+		'Automatique',
+		'Automatico',
+		'Automático',
+		'Automatyczny',
+		'Автоматично',
+		'自动',
+	),
+	defrost: tr(
+		'Defrost',
+		'Enteisen',
+		'Разморозка',
+		'Desembaciamento',
+		'Ontdooien',
+		'Dégivrage',
+		'Sbrinamento',
+		'Descongelación',
+		'Odszranianie',
+		'Розморожування',
+		'除霜',
+	),
+	on_local: tr(
+		'Manual climate',
+		'Manuell am Fahrzeug',
+		'Ручной режим',
+		'Climatização manual',
+		'Handmatige klimaatregeling',
+		'Climatisation manuelle',
+		'Climatizzazione manuale',
+		'Climatización manual',
+		'Klimatyzacja ręczna',
+		'Ручний режим',
+		'手动空调',
+	),
+	unknown: tr(
+		'Unknown',
+		'Unbekannt',
+		'Неизвестно',
+		'Desconhecido',
+		'Onbekend',
+		'Inconnu',
+		'Sconosciuto',
+		'Desconocido',
+		'Nieznany',
+		'Невідомо',
+		'未知',
+	),
+	fan_only: tr(
+		'Ventilation',
+		'Lüftung',
+		'Вентиляция',
+		'Ventilação',
+		'Ventilatie',
+		'Ventilation',
+		'Ventilazione',
+		'Ventilación',
+		'Wentylacja',
+		'Вентиляція',
+		'通风',
+	),
 };
 const DYNAMIC_CLIMATE_FIELDS = new Set<string>([
 	'commands.climate.climateMode',
@@ -99,70 +330,84 @@ const BUTTON_FIELDS = [
 	[
 		'commands.climate.climateStart',
 		'climate',
-		tr('Start climate', 'Klima starten'),
+		rt('climateStart', 'Start climate', 'Klima starten'),
 		'commands.climate.airConditioning',
 	],
 	[
 		'commands.climate.climateStop',
 		'climate',
-		tr('Stop climate', 'Klima stoppen'),
+		rt('climateStop', 'Stop climate', 'Klima stoppen'),
 		'commands.climate.airConditioning',
 	],
-	['commands.climate.climateTemperatureApply', 'climate', tr('Apply temperature', 'Temperatur übernehmen')],
+	[
+		'commands.climate.climateTemperatureApply',
+		'climate',
+		rt('climateTemperatureApply', 'Apply temperature', 'Temperatur übernehmen'),
+	],
 	[
 		'commands.climate.frontDefrost',
 		'climate',
-		tr('Defrost front', 'Frontscheibe enteisen'),
+		rt('frontDefrost', 'Defrost front', 'Frontscheibe enteisen'),
 		'commands.climate.frontDefrostSwitch',
 	],
 	[
 		'commands.heating.rearWindowHeatStart',
 		'climate',
-		tr('Start rear defrost', 'Heckscheibenheizung an'),
+		rt('rearWindowHeatStart', 'Start rear defrost', 'Heckscheibenheizung an'),
 		'commands.heating.rearDefrostSwitch',
 	],
 	[
 		'commands.heating.rearWindowHeatStop',
 		'climate',
-		tr('Stop rear defrost', 'Heckscheibenheizung aus'),
+		rt('rearWindowHeatStop', 'Stop rear defrost', 'Heckscheibenheizung aus'),
 		'commands.heating.rearDefrostSwitch',
 	],
-	['commands.heating.batteryHeatStart', 'charging', tr('Start battery heating', 'Akkuheizung an')],
-	['commands.heating.batteryHeatStop', 'charging', tr('Stop battery heating', 'Akkuheizung aus')],
-	['commands.charging.chargingStart', 'charging', tr('Start charging', 'Laden starten')],
-	['commands.charging.chargingStop', 'charging', tr('Stop charging', 'Laden stoppen')],
+	[
+		'commands.heating.batteryHeatStart',
+		'charging',
+		rt('batteryHeatStart', 'Start battery heating', 'Akkuheizung an'),
+	],
+	['commands.heating.batteryHeatStop', 'charging', rt('batteryHeatStop', 'Stop battery heating', 'Akkuheizung aus')],
+	['commands.charging.chargingStart', 'charging', rt('chargingStart', 'Start charging', 'Laden starten')],
+	['commands.charging.chargingStop', 'charging', rt('chargingStop', 'Stop charging', 'Laden stoppen')],
 	[
 		'commands.charging.chargingSettingsApply',
 		'charging',
-		tr('Apply charging settings', 'Ladeeinstellungen übernehmen'),
+		rt('chargingSettingsApply', 'Apply charging settings', 'Ladeeinstellungen übernehmen'),
 	],
 ] satisfies [string, Group, ioBroker.StringOrTranslated, string?][];
 const ACCESS_FIELDS: ReadonlyArray<{ path: string; label: ioBroker.StringOrTranslated; gate?: string }> = [
-	{ path: 'commands.access.lock', label: tr('Lock vehicle', 'Fahrzeug verriegeln') },
-	{ path: 'commands.access.unlock', label: tr('Unlock vehicle', 'Fahrzeug entriegeln') },
-	{ path: 'commands.access.openBoot', label: tr('Open boot', 'Kofferraum öffnen') },
+	{ path: 'commands.access.lock', label: rt('lock', 'Lock vehicle', 'Fahrzeug verriegeln') },
+	{ path: 'commands.access.unlock', label: rt('unlock', 'Unlock vehicle', 'Fahrzeug entriegeln') },
+	{ path: 'commands.access.openBoot', label: rt('openBoot', 'Open boot', 'Kofferraum öffnen') },
 	{
 		path: 'commands.access.closeBoot',
-		label: tr('Close boot', 'Kofferraum schließen'),
+		label: rt('closeBoot', 'Close boot', 'Kofferraum schließen'),
 		gate: 'commands.access.powerTailgateEnabled',
 	},
 	{
 		path: 'commands.access.ventilateWindows',
-		label: tr('Ventilate windows', 'Fensterlüftung'),
+		label: rt('ventilateWindows', 'Ventilate windows', 'Fensterlüftung'),
 		gate: 'commands.access.windowControlEnabled',
 	},
 	{
 		path: 'commands.access.openWindows',
-		label: tr('Open windows', 'Fenster öffnen'),
+		label: rt('openWindows', 'Open windows', 'Fenster öffnen'),
 		gate: 'commands.access.windowControlEnabled',
 	},
 	{
 		path: 'commands.access.closeWindows',
-		label: tr('Close windows', 'Fenster schließen'),
+		label: rt('closeWindows', 'Close windows', 'Fenster schließen'),
 		gate: 'commands.access.windowControlEnabled',
 	},
-	{ path: 'commands.charging.chargingPortLock', label: tr('Lock charging port', 'Ladeanschluss verriegeln') },
-	{ path: 'commands.charging.chargingPortUnlock', label: tr('Unlock charging port', 'Ladeanschluss entriegeln') },
+	{
+		path: 'commands.charging.chargingPortLock',
+		label: rt('chargingPortLock', 'Lock charging port', 'Ladeanschluss verriegeln'),
+	},
+	{
+		path: 'commands.charging.chargingPortUnlock',
+		label: rt('chargingPortUnlock', 'Unlock charging port', 'Ladeanschluss entriegeln'),
+	},
 ];
 /** Validate only documented scalar values and the actual object metadata. */
 export function validDeviceControlValue(common: ioBroker.StateCommon, value: ControlState): boolean {
@@ -202,6 +447,7 @@ export class MgDeviceManagement extends DeviceManagement {
 		adapter: AdapterInstance,
 		private readonly vehicles: () => readonly ManagedVehicle[],
 		private readonly available: () => boolean,
+		private readonly runtimeLanguage: () => string = () => 'en',
 	) {
 		super(adapter);
 	}
@@ -295,7 +541,12 @@ export class MgDeviceManagement extends DeviceManagement {
 		const bev = /^(EH32|MIS3E)(?:\b|[A-Z0-9])/i.test(vehicle.series?.trim() ?? '');
 		const electricRange = objects.get('status.energy.fuelrangeelec');
 		const hideFuel = bev && Boolean(electricRange);
-		const language = (this.adapter as AdapterInstance & { language?: ioBroker.Languages }).language ?? 'en';
+		const language =
+			supportedLanguages.find(
+				locale =>
+					this.runtimeLanguage().toLowerCase() === locale ||
+					this.runtimeLanguage().toLowerCase().startsWith(`${locale}-`),
+			) ?? 'en';
 		const human = (label: ioBroker.StringOrTranslated): string =>
 			typeof label === 'string' ? label : (label[language] ?? label.en);
 
@@ -308,7 +559,9 @@ export class MgDeviceManagement extends DeviceManagement {
 				continue;
 			}
 			const readState = async (): Promise<ioBroker.State> => {
-				const current = (await this.adapter.getStateAsync(prefix + suffix)) ?? emptyState();
+				const current =
+					(await this.adapter.getStateAsync(entry.id.slice(this.adapter.namespace.length + 1))) ??
+					emptyState();
 				if (current.val === null) {
 					return { ...current, val: '—' };
 				}
@@ -319,7 +572,25 @@ export class MgDeviceManagement extends DeviceManagement {
 							? CLIMATE_MODES
 							: undefined;
 				if (mapping) {
-					return { ...current, val: human(mapping[String(current.val)] ?? tr('Unknown', 'Unbekannt')) };
+					return {
+						...current,
+						val: human(
+							mapping[String(current.val)] ??
+								tr(
+									'Unknown',
+									'Unbekannt',
+									'Неизвестно',
+									'Desconhecido',
+									'Onbekend',
+									'Inconnu',
+									'Sconosciuto',
+									'Desconocido',
+									'Nieznany',
+									'Невідомо',
+									'未知',
+								),
+						),
+					};
 				}
 				return current;
 			};
@@ -330,8 +601,8 @@ export class MgDeviceManagement extends DeviceManagement {
 				group,
 				unit: entry.object.common.unit,
 				showSemicolon: true,
-				textTrue: tr('Yes', 'Ja'),
-				textFalse: tr('No', 'Nein'),
+				textTrue: tr('Yes', 'Ja', 'Да', 'Sim', 'Ja', 'Oui', 'Sì', 'Sí', 'Tak', 'Так', '是'),
+				textFalse: tr('No', 'Nein', 'Нет', 'Não', 'Nee', 'Non', 'No', 'No', 'Nie', 'Ні', '否'),
 				stateId: entry.id,
 				state: await readState(),
 				getStateHandler: deviceId =>
@@ -454,14 +725,41 @@ export class MgDeviceManagement extends DeviceManagement {
 		if (access.length) {
 			actions.push({
 				id: 'vehicleAccess',
-				title: tr('Access', 'Zugang'),
+				title: rt('commandGroup_access', 'Access', 'Zugang'),
 				variant: 'outlined',
 				needsConnection: true,
 				inputBefore: {
 					type: 'select',
-					label: tr('Select vehicle action', 'Fahrzeugaktion auswählen'),
+					label: tr(
+						'Select vehicle action',
+						'Fahrzeugaktion auswählen',
+						'Выберите действие',
+						'Selecionar ação',
+						'Kies voertuigactie',
+						'Choisir une action',
+						'Scegli azione',
+						'Elegir acción',
+						'Wybierz działanie',
+						'Виберіть дію',
+						'选择车辆操作',
+					),
 					options: [
-						{ value: '', label: tr('Select…', 'Auswählen…') },
+						{
+							value: '',
+							label: tr(
+								'Select…',
+								'Auswählen…',
+								'Выбрать…',
+								'Selecionar…',
+								'Kiezen…',
+								'Choisir…',
+								'Seleziona…',
+								'Seleccionar…',
+								'Wybierz…',
+								'Вибрати…',
+								'选择…',
+							),
+						},
 						...access.map(item => ({ value: item.path, label: item.label })),
 					],
 					defaultValue: '',
@@ -483,17 +781,28 @@ export class MgDeviceManagement extends DeviceManagement {
 						!(await context.showConfirmation(
 							typeof label === 'string'
 								? label
-								: {
-										en: `${label.en}?`,
-										de: `${label.de ?? label.en}?`,
-									},
+								: (Object.fromEntries(
+										supportedLanguages.map(locale => [locale, `${label[locale] ?? label.en}?`]),
+									) as LocalizedName),
 						))
 					) {
 						return { refresh: 'none' };
 					}
 					if (!(await valid())) {
 						await context.showMessage(
-							tr('Vehicle control unavailable', 'Fahrzeugsteuerung nicht verfügbar'),
+							tr(
+								'Vehicle control unavailable',
+								'Fahrzeugsteuerung nicht verfügbar',
+								'Управление недоступно',
+								'Controlo indisponível',
+								'Bediening niet beschikbaar',
+								'Commande indisponible',
+								'Comando non disponibile',
+								'Control no disponible',
+								'Sterowanie niedostępne',
+								'Керування недоступне',
+								'车辆控制不可用',
+							),
 						);
 						return { refresh: 'devices' };
 					}
@@ -531,15 +840,79 @@ export class MgDeviceManagement extends DeviceManagement {
 					? Object.entries(VEHICLE_STATES).map(([value, text]) => ({ value, text }))
 					: entry.object.common.type === 'boolean'
 						? [
-								{ value: true, text: tr('Yes', 'Ja') },
-								{ value: false, text: tr('No', 'Nein') },
+								{
+									value: true,
+									text:
+										field === 'status.access.lockStatus'
+											? tr(
+													'Locked',
+													'Verriegelt',
+													'Заперто',
+													'Trancado',
+													'Vergrendeld',
+													'Verrouillé',
+													'Bloccato',
+													'Bloqueado',
+													'Zamknięty',
+													'Замкнено',
+													'已锁定',
+												)
+											: tr(
+													'Pressure low',
+													'Druck niedrig',
+													'Низкое давление',
+													'Pressão baixa',
+													'Lage druk',
+													'Pression basse',
+													'Pressione bassa',
+													'Presión baja',
+													'Niskie ciśnienie',
+													'Низький тиск',
+													'胎压过低',
+												),
+									color: field === 'status.access.lockStatus' ? 'success' : 'warning',
+								},
+
+								{
+									value: false,
+									text:
+										field === 'status.access.lockStatus'
+											? tr(
+													'Unlocked',
+													'Entriegelt',
+													'Открыто',
+													'Destrancado',
+													'Ontgrendeld',
+													'Déverrouillé',
+													'Sbloccato',
+													'Desbloqueado',
+													'Odblokowany',
+													'Відімкнено',
+													'已解锁',
+												)
+											: tr(
+													'Pressure OK',
+													'Druck OK',
+													'Давление в норме',
+													'Pressão OK',
+													'Druk OK',
+													'Pression OK',
+													'Pressione OK',
+													'Presión correcta',
+													'Ciśnienie OK',
+													'Тиск у нормі',
+													'胎压正常',
+												),
+									color: field === 'status.access.lockStatus' ? 'warning' : 'success',
+								},
 							]
 						: undefined;
 			indicators.push({
 				id: field,
 				icon,
 				value: { stateId: entry.id },
-				showValue: true,
+				showValue: entry.object.common.type !== 'boolean',
+				text: entry.object.common.type === 'boolean' ? '—' : undefined,
 				unit: entry.object.common.unit,
 				label,
 				tooltip: label,
@@ -556,8 +929,8 @@ export class MgDeviceManagement extends DeviceManagement {
 				icon: 'batteryAlert',
 				color: 'warning',
 				value: { stateId: stale.id },
-				label: tr('Outdated battery value', 'Akkuwert veraltet'),
-				tooltip: tr('Outdated battery value', 'Akkuwert veraltet'),
+				label: ct('stateOfChargeStale', 'Outdated battery value', 'Akkuwert veraltet'),
+				tooltip: ct('stateOfChargeStale', 'Outdated battery value', 'Akkuwert veraltet'),
 			});
 		}
 

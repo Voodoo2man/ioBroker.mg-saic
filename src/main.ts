@@ -347,6 +347,7 @@ class MgSaic extends utils.Adapter {
 					),
 				})),
 			() => !this.stopping,
+			() => this.runtimeLanguage,
 		);
 		this.on('unload', this.onUnload.bind(this));
 	}

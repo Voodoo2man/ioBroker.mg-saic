@@ -228,7 +228,7 @@ describe('MG-SAIC Device Manager', () => {
 		expect(result.controls?.find(c => c.id === 'status.energy.fuelRange')).to.equal(undefined);
 		expect(result.controls?.find(c => c.id === 'status.climate.interiorTemperature')?.state?.val).to.equal('—');
 		expect(result.controls?.find(c => c.id === 'polling.vehicleState')?.state?.val).to.equal('Parked');
-		expect(result.controls?.find(c => c.id === 'status.access.lockStatus')?.textFalse).to.deep.equal({
+		expect(result.controls?.find(c => c.id === 'status.access.lockStatus')?.textFalse).to.include({
 			en: 'No',
 			de: 'Nein',
 		});
@@ -251,6 +251,28 @@ describe('MG-SAIC Device Manager', () => {
 		expect(writes).to.deep.equal([]);
 		await start.handler('ID', start.id, true, ctx);
 		expect(writes).to.deep.equal([[root + start.id, { val: true, ack: false }]]);
+	});
+
+	it('preserves actual state casing and displays mode and boolean meanings without inventing unknown values', async () => {
+		const { dm, add, values } = harness();
+		add('status.climate.InteriorTemperature', { type: 'number', write: false }, 21);
+		add('status.climate.climateMode', { type: 'string', write: false }, 'defrost');
+		add('status.access.lockStatus', { write: false }, false);
+		add('status.tires.tyrePressureLow', { write: false }, null);
+		const info = await dm.info('ID');
+		expect(info.controls?.find(c => c.id === 'status.climate.interiorTemperature')?.state?.val).to.equal(21);
+		expect(info.controls?.find(c => c.id === 'status.climate.climateMode')?.state?.val).to.equal('Defrost');
+		expect(info.controls?.find(c => c.id === 'status.tires.tyrePressureLow')?.state?.val).to.equal('—');
+		const lock = info.indicators?.find(i => i.id === 'status.access.lockStatus');
+		expect(lock?.levels?.find(l => l.value === false)?.text).to.include({ en: 'Unlocked', de: 'Entriegelt' });
+		expect(Object.keys(lock?.levels?.[0]?.text ?? {})).to.have.length(11);
+		const tyres = info.indicators?.find(i => i.id === 'status.tires.tyrePressureLow');
+		expect(tyres?.levels?.find(l => l.value === false)?.text).to.include({ en: 'Pressure OK', de: 'Druck OK' });
+		expect(tyres?.text).to.equal('—');
+		values.set(`${root}status.climate.climateMode`, state('on_local'));
+		expect((await dm.info('ID')).controls?.find(c => c.id === 'status.climate.climateMode')?.state?.val).to.equal(
+			'Manual climate',
+		);
 	});
 
 	it('validates finite values, bools and string enums without coercion', () => {
