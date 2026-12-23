@@ -926,6 +926,47 @@ describe('battery capacity state integration', () => {
 		expect(calls).to.deep.equal({ cache: 0, charging: 0, live: 0 });
 	});
 
+	it('publishes confirmed climate feedback and never acknowledges an API acceptance as physical success', async () => {
+		const vin = 'TEST-CLIMATE';
+		const vehicle: SaicVehicle = { vin, series: 'EH32 S' };
+		const { adapter, runtimeStates, runtimeObjects } = createHarness([vin]);
+		adapter.vehicles = [vehicle];
+		const actual = adapter as unknown as {
+			writeClimateControls: (vin: string, status: SaicVehicleStatus) => Promise<void>;
+			executeClimateControl: (vehicle: SaicVehicle, key: 'airConditioning', requested: boolean) => Promise<void>;
+		};
+		const stateId = `vehicles.${vin}.commands.climate.airConditioning`;
+		const timestamp = Math.floor(Date.now() / 1000);
+		await actual.writeClimateControls(vin, {
+			statusTime: timestamp,
+			basicVehicleStatus: { remoteClimateStatus: 0 },
+		});
+		expect(runtimeObjects.has(stateId)).to.equal(true);
+		expect(runtimeStates.get(stateId)).to.deep.equal({ val: false, ack: true });
+		let sent = 0;
+		adapter.client.sendClimateControl = () => {
+			sent++;
+			return Promise.resolve();
+		};
+		runtimeStates.set(`vehicles.${vin}.commands.climate.climateTemperature`, { val: 22, ack: true });
+		runtimeStates.set(stateId, { val: true, ack: false });
+		await actual.executeClimateControl(vehicle, 'airConditioning', true);
+		expect(sent).to.equal(1);
+		expect(runtimeStates.get(stateId)).to.deep.equal({ val: false, ack: true });
+		await actual.writeClimateControls(vin, {
+			statusTime: timestamp,
+			basicVehicleStatus: { remoteClimateStatus: 3 },
+		});
+		expect(runtimeStates.get(stateId)).to.deep.equal({ val: true, ack: true });
+		await actual.writeClimateControls(vin, {
+			statusTime: timestamp - 901,
+			basicVehicleStatus: { remoteClimateStatus: 3 },
+		});
+		expect(runtimeStates.get(stateId)).to.deep.equal({ val: null, ack: true });
+		await actual.executeClimateControl(vehicle, 'airConditioning', false);
+		expect(sent).to.equal(1);
+	});
+
 	it('uses fresh timestamped EU MG4 fallback, prefers BMS and retains a stale value after failures and restart', async () => {
 		const vin = 'TEST-VIN-1';
 		const vehicle: SaicVehicle = { vin, series: 'EH32MCE S' };

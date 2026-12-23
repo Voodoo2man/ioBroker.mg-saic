@@ -1,3 +1,4 @@
+import type { ClimateWireAction } from './climate-controls';
 import { createHash } from 'node:crypto';
 import { clearTimeout as cancelTimeout, setTimeout as scheduleTimeout } from 'node:timers';
 import {
@@ -967,6 +968,88 @@ export class SaicApiClient {
 	): Promise<void> {
 		const request = this.vehicleSettingRequest(setting, vin);
 		await this.sendSignedVehiclePost(options, accessToken, request, signal);
+	}
+
+	/** Send an already model-validated climate action; no new API paths are guessed. */
+	public async sendClimateControl(
+		options: SaicLoginOptions,
+		accessToken: string,
+		vin: string,
+		action: ClimateWireAction,
+		signal?: AbortSignal,
+	): Promise<void> {
+		const param = (paramId: number, value: number | number[]): { paramId: number; paramValue: string } => ({
+			paramId,
+			paramValue: Buffer.from(Array.isArray(value) ? value : [value]).toString('base64'),
+		});
+		let type: string;
+		let params: Array<{ paramId: number; paramValue: string }>;
+		switch (action.kind) {
+			case 'climateStop':
+				await this.sendVehicleCommand(options, accessToken, vin, 'climateStop', signal);
+				return;
+			case 'rearDefrost':
+				await this.sendVehicleCommand(
+					options,
+					accessToken,
+					vin,
+					action.enabled ? 'rearWindowHeatStart' : 'rearWindowHeatStop',
+					signal,
+				);
+				return;
+			case 'climate':
+				if (
+					![1, 2, 3, 5].includes(action.mode) ||
+					!Number.isInteger(action.temperatureIndex) ||
+					action.temperatureIndex < 1 ||
+					action.temperatureIndex > 19
+				) {
+					throw new Error('Unsupported climate request');
+				}
+				type = '6';
+				params = [
+					param(19, action.mode),
+					param(20, action.temperatureIndex),
+					param(22, action.ac ? 1 : 0),
+					param(255, [0, 0, 0, 0]),
+				];
+				break;
+			case 'steering':
+				type = '8';
+				params = [param(24, action.enabled ? 1 : 0)];
+				break;
+			case 'frontSeats':
+				if (![action.left, action.right].every(level => Number.isInteger(level) && level >= 0 && level <= 3)) {
+					throw new Error('Unsupported seat level');
+				}
+				type = '5';
+				params = [param(17, action.left), param(18, action.right), param(255, [0, 0, 0, 0])];
+				break;
+			case 'frontSeat':
+				if (!Number.isInteger(action.level) || action.level < 0 || action.level > 3) {
+					throw new Error('Unsupported seat level');
+				}
+				type = '5';
+				params = [param(action.side === 'left' ? 17 : 18, action.level)];
+				break;
+			case 'rearSeat':
+				type = '5';
+				params = [param(action.side === 'left' ? 25 : 26, action.enabled ? 3 : 0)];
+				break;
+		}
+		await this.sendSignedVehiclePost(
+			options,
+			accessToken,
+			{
+				path: '/vehicle/control',
+				body: {
+					rvcReqType: type,
+					rvcParams: params,
+					vin: createHash('sha256').update(vin, 'utf8').digest('hex'),
+				},
+			},
+			signal,
+		);
 	}
 
 	private async sendSignedVehiclePost(

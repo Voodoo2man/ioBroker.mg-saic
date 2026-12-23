@@ -720,6 +720,62 @@ describe('SaicApiClient vehicle status', () => {
 		}
 	});
 
+	it('sends climate and independent rear-seat/steering requests using the verified wire parameters', async () => {
+		const vin = 'SYNTHETIC-VIN';
+		const hashedVin = createHash('sha256').update(vin, 'utf8').digest('hex');
+		const cases = [
+			{ action: { kind: 'frontSeat', side: 'right', level: 3 } as const, type: '5', params: [[18, 'Aw==']] },
+			{
+				action: { kind: 'climate', mode: 2, temperatureIndex: 19, ac: false } as const,
+				type: '6',
+				params: [
+					[19, 'Ag=='],
+					[20, 'Ew=='],
+					[22, 'AA=='],
+					[255, 'AAAAAA=='],
+				],
+			},
+			{ action: { kind: 'steering', enabled: true } as const, type: '8', params: [[24, 'AQ==']] },
+			{ action: { kind: 'rearSeat', side: 'left', enabled: true } as const, type: '5', params: [[25, 'Aw==']] },
+			{ action: { kind: 'rearSeat', side: 'right', enabled: false } as const, type: '5', params: [[26, 'AA==']] },
+			{
+				action: { kind: 'frontSeats', left: 1, right: 3 } as const,
+				type: '5',
+				params: [
+					[17, 'AQ=='],
+					[18, 'Aw=='],
+					[255, 'AAAAAA=='],
+				],
+			},
+		];
+		for (const { action, type, params } of cases) {
+			let request: RequestInit | undefined;
+			const client = new SaicApiClient(
+				(_input, init) => {
+					request = init;
+					return Promise.resolve(new Response('{"code":0,"data":{}}'));
+				},
+				() => 1_700_000_000_123,
+			);
+			await client.sendClimateControl(options, 'test-access-token', vin, action);
+			const body = JSON.stringify({
+				rvcReqType: type,
+				rvcParams: params.map(([paramId, paramValue]) => ({ paramId, paramValue })),
+				vin: hashedVin,
+			});
+			expect(request?.body).to.equal(
+				encryptSaicRequestBody(
+					'/vehicle/control',
+					options.tenantId,
+					'test-access-token',
+					'1700000000123',
+					'application/json',
+					body,
+				),
+			);
+		}
+	});
+
 	it('classifies SAIC code 4 without exposing the cloud message', async () => {
 		const cloudMessage = '远程车辆指令失败';
 		const debugMessages: string[] = [];
