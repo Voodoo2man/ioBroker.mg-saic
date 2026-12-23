@@ -25,7 +25,7 @@ const runtimeNames: Record<string, LocalizedName> = {
 		ru: 'Проветривание окон',
 		pt: 'Ventilar janelas',
 		nl: 'Ramen ventileren',
-		fr: 'Ent entrouvrir les vitres',
+		fr: 'Entrouvrir les vitres',
 		it: 'Ventilare tramite finestrini',
 		es: 'Ventilar ventanas',
 		pl: 'Uchyl szyby',

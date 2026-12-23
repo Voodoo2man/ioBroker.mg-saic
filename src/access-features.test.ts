@@ -44,7 +44,7 @@ describe('vehicle access features', () => {
 	});
 
 	it('detects individual low tyres while unknown readings stay unknown', () => {
-		expect(tyrePressureWarning({ frontLeftTyrePressure: 60 }, 2.34).low).to.equal(null);
+		expect(tyrePressureWarning({ frontLeftTyrePressure: 60 }, 2.34)).to.deep.equal({ low: null, wheels: null });
 		expect(tyrePressureWarning({ frontLeftTyrePressure: 58 }, 2.34)).to.deep.equal({
 			low: true,
 			wheels: ['frontLeftTyrePressure'],

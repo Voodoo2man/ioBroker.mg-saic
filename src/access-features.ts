@@ -72,7 +72,8 @@ export function tyrePressureWarning(
 	const wheels = readings
 		.filter(([, pressure]) => Math.round(pressure * 4) / 100 < threshold)
 		.map(([field]) => field);
-	return { low: wheels.length > 0 ? true : readings.length === 4 ? false : null, wheels };
+	const low = wheels.length > 0 ? true : readings.length === 4 ? false : null;
+	return { low, wheels: low === null ? null : wheels };
 }
 
 /** Tracks a locally accepted ventilation request, without asserting physical position. */
