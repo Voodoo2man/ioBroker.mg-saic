@@ -115,6 +115,14 @@ describe('model-gated climate controls', () => {
 		expect(climateTargetIndex('MIS3E', 22)).to.equal(8);
 		expect(climateTargetIndex('MIS3E', 29)).to.equal(undefined);
 		expect(climateTargetIndex('EH32', 22)).to.equal(8);
+		expect(climateTargetIndex('EH32', 32)).to.equal(undefined);
+		expect(climateTargetIndex('MIS3E', 30)).to.equal(undefined);
+		expect(resolveClimateAction('airConditioning', false, status({ remoteClimateStatus: 5 }), 'EH32')).to.equal(
+			undefined,
+		);
+		expect(resolveClimateAction('airConditioning', false, status({ remoteClimateStatus: 1 }), 'MIS3E')).to.equal(
+			undefined,
+		);
 		expect(
 			resolveClimateAction('frontRightSeatSwitch', true, status({ frontRightSeatHeatLevel: 0 }), 'MIS3E'),
 		).to.deep.equal({ kind: 'frontSeat', side: 'right', level: 1 });

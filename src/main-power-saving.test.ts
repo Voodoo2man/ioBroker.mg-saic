@@ -985,6 +985,86 @@ describe('battery capacity state integration', () => {
 		expect(sent).to.equal(1);
 	});
 
+	it('does not stop unrelated defrost and blocks paired seat commands until newer telemetry', async () => {
+		const vin = 'TEST-PAIRED';
+		const vehicle: SaicVehicle = { vin, series: 'EH32 S' };
+		const { adapter, runtimeStates } = createHarness([vin]);
+		adapter.vehicles = [vehicle];
+		const actual = adapter as unknown as {
+			writeClimateControls: (vin: string, status: SaicVehicleStatus) => Promise<void>;
+			executeClimateControl: (
+				vehicle: SaicVehicle,
+				key: 'frontLeftSeatSwitch' | 'frontRightSeatSwitch' | 'airConditioning',
+				requested: boolean,
+			) => Promise<void>;
+			executeSeatHeating: (vin: string, seat: 'driver' | 'passenger', level: number) => Promise<void>;
+			pairedSeatCommandTimes: Map<string, number>;
+		};
+		let sent = 0;
+		adapter.client.sendClimateControl = () => {
+			sent++;
+			return Promise.resolve();
+		};
+		adapter.client.sendVehicleSeatHeating = () => {
+			sent++;
+			return Promise.resolve();
+		};
+		const ts = Math.floor(Date.now() / 1000) - 10;
+		const snapshot = (timestamp: number, left: number) => ({
+			statusTime: timestamp,
+			basicVehicleStatus: { remoteClimateStatus: 5, frontLeftSeatHeatLevel: left, frontRightSeatHeatLevel: 0 },
+		});
+		await actual.writeClimateControls(vin, snapshot(ts, 0));
+		await actual.executeClimateControl(vehicle, 'airConditioning', false);
+		expect(sent).to.equal(0);
+		await actual.executeClimateControl(vehicle, 'frontLeftSeatSwitch', true);
+		expect(sent).to.equal(1);
+		await actual.executeClimateControl(vehicle, 'frontRightSeatSwitch', true);
+		await actual.executeSeatHeating(vin, 'passenger', 1);
+		expect(sent).to.equal(1);
+		// Simulate the passage of time without waiting or making another request.
+		actual.pairedSeatCommandTimes.set(vin.toLowerCase(), ts);
+		await actual.writeClimateControls(vin, snapshot(ts + 1, 1));
+		await actual.executeSeatHeating(vin, 'passenger', 1);
+		expect(sent).to.equal(2);
+		await actual.executeClimateControl(vehicle, 'frontRightSeatSwitch', true);
+		expect(sent).to.equal(2);
+		expect(runtimeStates.get(`vehicles.${vin}.commands.heating.frontRightSeatSwitch`)).to.deep.equal({
+			val: false,
+			ack: true,
+		});
+	});
+
+	it('expires climate and battery heating observations during normal polling without extra requests', async () => {
+		const vin = 'TEST-CLIMATE-EXPIRY';
+		const vehicle: SaicVehicle = { vin, series: 'EH32 S' };
+		const { adapter, runtimeStates, calls } = createHarness([vin]);
+		adapter.vehicles = [vehicle];
+		const actual = adapter as unknown as {
+			writeClimateControls: (vin: string, status: SaicVehicleStatus) => Promise<void>;
+			writeBatteryHeatingStatus: (vin: string, fields: SaicChargingStatus['chrgMgmtData']) => Promise<void>;
+			expireClimateObservations: (vin: string) => Promise<void>;
+			lastClimateStatus: Map<string, { status: SaicVehicleStatus }>;
+			batteryHeatingObservedAt: Map<string, number>;
+		};
+		await actual.writeClimateControls(vin, {
+			statusTime: Math.floor(Date.now() / 1000),
+			basicVehicleStatus: { remoteClimateStatus: 3 },
+		});
+		await actual.writeBatteryHeatingStatus(vin, { bmsPTCHeatReqDspCmd: 1 });
+		const climate = `vehicles.${vin}.commands.climate.airConditioning`;
+		const battery = `vehicles.${vin}.status.charging.session.batteryHeatingActive`;
+		expect(runtimeStates.get(climate)?.val).to.equal(true);
+		expect(runtimeStates.get(battery)?.val).to.equal(true);
+		actual.lastClimateStatus.get(vin.toLowerCase())!.status.statusTime = Math.floor(Date.now() / 1000) - 901;
+		actual.batteryHeatingObservedAt.set(vin.toLowerCase(), Date.now() - 901_000);
+		await actual.expireClimateObservations(vin);
+		expect(runtimeStates.get(climate)).to.deep.equal({ val: null, ack: true });
+		expect(runtimeStates.get(battery)).to.deep.equal({ val: null, ack: true });
+		expect(calls.live).to.equal(0);
+		expect(calls.charging).to.equal(0);
+	});
+
 	it('uses fresh timestamped EU MG4 fallback, prefers BMS and retains a stale value after failures and restart', async () => {
 		const vin = 'TEST-VIN-1';
 		const vehicle: SaicVehicle = { vin, series: 'EH32MCE S' };

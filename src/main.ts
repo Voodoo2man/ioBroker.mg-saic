@@ -3,9 +3,11 @@ import {
 	climateControlFeedback,
 	climateControlKeys,
 	climateModes,
+	climateProfile,
 	climateTargetIndex,
 	decodeClimateMode,
 	resolveClimateAction,
+	seatLevel,
 	supportsClimateControl,
 	type ClimateControl,
 } from './climate-controls';
@@ -379,6 +381,8 @@ class MgSaic extends utils.Adapter {
 	private readonly tyreThresholds = new Map<string, number>();
 	private readonly tyreStatusSnapshots = new Map<string, SaicVehicleStatus>();
 	private readonly vehicleCommandsInProgress = new Set<string>();
+	private readonly batteryHeatingObservedAt = new Map<string, number>();
+	private readonly pairedSeatCommandTimes = new Map<string, number>();
 	private lastClimateStatus?: Map<string, { status: SaicVehicleStatus; receivedAt: number }>;
 	private readonly commandFeedbackSequence = new CommandFeedbackSequence();
 	private readonly pendingSettingEdits = new Map<string, number>();
@@ -1368,6 +1372,11 @@ class MgSaic extends utils.Adapter {
 						this.log.error(`Could not write live status for ${vehicle.vin}: ${details}`);
 					}
 				}
+				for (const vehicle of this.vehicles) {
+					await this.expireClimateObservations(vehicle.vin).catch(() =>
+						this.log.debug('Could not expire climate observations.'),
+					);
+				}
 				if (this.refreshPollQueue.hasQueuedRefresh && followUpUsed) {
 					this.refreshPollQueue.clearQueuedRefresh();
 				} else if (this.refreshPollQueue.hasQueuedRefresh) {
@@ -1642,6 +1651,11 @@ class MgSaic extends utils.Adapter {
 						this.pollingCoordinator.finishLiveCycle(vehicle.vin, Date.now(), this.pollingSettings());
 					}
 					await this.updateVehiclePollingDiagnostics(vehicle.vin);
+				}
+				for (const vehicle of this.vehicles) {
+					await this.expireClimateObservations(vehicle.vin).catch(() =>
+						this.log.debug('Could not expire climate observations.'),
+					);
 				}
 				if (this.refreshPollQueue.hasQueuedRefresh && followUpUsed) {
 					this.refreshPollQueue.clearQueuedRefresh();
@@ -2018,6 +2032,38 @@ class MgSaic extends utils.Adapter {
 		}
 	}
 
+	/** Clear derived values at the ordinary polling cadence without waking the car. */
+	private async expireClimateObservations(vin: string): Promise<void> {
+		if (this.stopping) {
+			return;
+		}
+		const key = vin.toLowerCase();
+		const observation = this.lastClimateStatus?.get(key);
+		const timestamp = observation?.status.statusTime;
+		if (
+			observation &&
+			(typeof timestamp !== 'number' ||
+				!Number.isFinite(timestamp) ||
+				Date.now() - timestamp * 1000 > 900_000 ||
+				timestamp * 1000 > Date.now())
+		) {
+			this.lastClimateStatus?.delete(key);
+			for (const id of [
+				`vehicles.${this.getVehicleObjectId(vin)}.status.climate.climateMode`,
+				...climateControlKeys.map(control => this.climateControlId(vin, control)),
+			]) {
+				const current = await this.getStateAsync(id);
+				if (current?.ack && current.val !== null) {
+					await this.setStateAsync(id, { val: null, ack: true });
+				}
+			}
+		}
+		const chargingAt = this.batteryHeatingObservedAt.get(key);
+		if (chargingAt !== undefined && (Date.now() - chargingAt > 900_000 || chargingAt > Date.now())) {
+			await this.writeBatteryHeatingStatus(vin);
+		}
+	}
+
 	private climateControlId(vin: string, key: ClimateControl): string {
 		const group =
 			key === 'climateMode' || key === 'airConditioning' || key === 'frontDefrostSwitch' ? 'climate' : 'heating';
@@ -2096,6 +2142,21 @@ class MgSaic extends utils.Adapter {
 		}
 	}
 
+	/** A paired-seat write may change both seats; do not reuse cached pre-command telemetry. */
+	private pairedSeatStatusPending(vin: string): boolean {
+		const time = this.pairedSeatCommandTimes.get(vin.toLowerCase());
+		if (time === undefined) {
+			return false;
+		}
+		const statusTime = this.lastClimateStatus?.get(vin.toLowerCase())?.status.statusTime;
+		return (
+			typeof statusTime !== 'number' ||
+			!Number.isFinite(statusTime) ||
+			statusTime <= time ||
+			statusTime * 1000 > Date.now()
+		);
+	}
+
 	private async executeClimateControl(
 		vehicle: SaicVehicle,
 		key: ClimateControl,
@@ -2126,6 +2187,7 @@ class MgSaic extends utils.Adapter {
 			return;
 		}
 		this.vehicleCommandsInProgress.add(vin);
+		let sentPairedSeat = false;
 		try {
 			const existing = await this.getObjectAsync(id);
 			if (
@@ -2150,6 +2212,16 @@ class MgSaic extends utils.Adapter {
 			) {
 				throw new Error('Climate status is too old');
 			}
+			const pairedSeat =
+				climateProfile(vehicle.series) === 'EH32' &&
+				(key === 'frontLeftSeatSwitch' || key === 'frontRightSeatSwitch');
+			if (pairedSeat && this.pairedSeatStatusPending(vin)) {
+				throw new Error('Waiting for newer vehicle status after paired seat heating command');
+			}
+			if (requested !== null && feedback() === requested) {
+				this.log.debug(`Climate command ${key} skipped: requested state is already reported by vehicle`);
+				return;
+			}
 			let index: number | undefined;
 			if (key === 'climateMode' || key === 'airConditioning') {
 				const temp = (await this.getStateAsync(this.vehicleCommandStatePath(vin, 'climateTemperature')))?.val;
@@ -2163,6 +2235,7 @@ class MgSaic extends utils.Adapter {
 			if (!this.accessToken || this.accessTokenExpiresAt <= Date.now() + 30_000) {
 				await this.authenticate();
 			}
+			sentPairedSeat = action.kind === 'frontSeats';
 			await this.client.sendClimateControl(
 				this.loginOptions,
 				this.accessToken!,
@@ -2180,6 +2253,9 @@ class MgSaic extends utils.Adapter {
 				);
 			}
 		} finally {
+			if (sentPairedSeat) {
+				this.pairedSeatCommandTimes.set(vin.toLowerCase(), Math.floor(Date.now() / 1000));
+			}
 			this.vehicleCommandsInProgress.delete(vin);
 			if (!this.stopping) {
 				await this.setStateAsync(id, { val: feedback(), ack: true });
@@ -2213,13 +2289,20 @@ class MgSaic extends utils.Adapter {
 		this.vehicleCommandsInProgress.add(vin);
 		await this.setLastCommandFeedback(vin, levelCommandId, 'inProgress', attempt);
 		let apiAccepted = false;
+		let sentPairedSeat = false;
+		const vehicle = this.vehicles.find(item => item.vin.toLowerCase() === vin.toLowerCase());
+		const pairedSeat = climateProfile(vehicle?.series) === 'EH32';
 		try {
+			if (pairedSeat && this.pairedSeatStatusPending(vin)) {
+				throw new Error('Waiting for newer vehicle status after paired seat heating command');
+			}
 			if (!this.client || !this.loginOptions) {
 				throw new Error('SAIC client is not initialized');
 			}
 			if (!this.accessToken || this.accessTokenExpiresAt <= Date.now() + 30_000) {
 				await this.authenticate();
 			}
+			sentPairedSeat = pairedSeat;
 			await this.client.sendVehicleSeatHeating(
 				this.loginOptions,
 				this.accessToken!,
@@ -2238,11 +2321,17 @@ class MgSaic extends utils.Adapter {
 				if (!apiAccepted) {
 					await this.setLastCommandFeedback(vin, levelCommandId, 'failed', attempt);
 				}
-				await this.setStateAsync(stateId, { val: value, ack: true });
+				const observedLevel = this.lastClimateStatus?.get(vin.toLowerCase())?.status.basicVehicleStatus[
+					seat === 'driver' ? 'frontLeftSeatHeatLevel' : 'frontRightSeatHeatLevel'
+				];
+				await this.setStateAsync(stateId, { val: pairedSeat ? seatLevel(observedLevel) : value, ack: true });
 				const details = error instanceof Error ? error.message : 'Unknown command error';
 				this.log.warn(`SAIC ${seat} seat heating failed for ${vin}: ${details}`);
 			}
 		} finally {
+			if (sentPairedSeat) {
+				this.pairedSeatCommandTimes.set(vin.toLowerCase(), Math.floor(Date.now() / 1000));
+			}
 			this.vehicleCommandsInProgress.delete(vin);
 		}
 	}
@@ -2820,6 +2909,11 @@ class MgSaic extends utils.Adapter {
 
 	private async writeBatteryHeatingStatus(vin: string, fields?: SaicChargingStatus['chrgMgmtData']): Promise<void> {
 		const base = `vehicles.${this.getVehicleObjectId(vin)}.status.charging.session`;
+		if (fields) {
+			this.batteryHeatingObservedAt.set(vin.toLowerCase(), Date.now());
+		} else {
+			this.batteryHeatingObservedAt.delete(vin.toLowerCase());
+		}
 		const raw = fields ? getChargingFieldValue(fields, 'bmsPTCHeatReqDspCmd') : undefined;
 		const reason = fields ? getChargingFieldValue(fields, 'bmsPTCHeatResp') : undefined;
 		for (const [field, value, type, role] of [

@@ -44,6 +44,7 @@ export function decodeClimateMode(raw: unknown, series?: string): ClimateMode | 
 		return 'defrost';
 	}
 	if (['EH32', 'EC32'].includes(profile ?? '')) {
+		// HA labels 4 fan-only by elimination; its source explicitly says it is unconfirmed.
 		return raw === 2 ? 'heat' : raw === 3 ? 'cool' : 'unknown';
 	}
 	if (['P12L', 'AH4EM', 'MIS3E', 'EP21'].includes(profile ?? '')) {
@@ -110,7 +111,7 @@ export function climateControlFeedback(
 			: mode !== 'off' && mode !== 'fan_only' && mode !== 'defrost';
 	}
 	if (key === 'frontDefrostSwitch') {
-		return mode === null || mode === 'unknown' ? null : mode === 'defrost';
+		return mode === null || mode === 'unknown' || mode === 'on_local' ? null : mode === 'defrost';
 	}
 	if (key === 'rearDefrostSwitch') {
 		return bool(raw.rmtHtdRrWndSt);
@@ -161,7 +162,7 @@ export function climateTargetIndex(series: string | undefined, target: unknown):
 		return;
 	}
 	const profile = climateProfile(series);
-	if (profile === 'EH32' && target >= 17 && target <= 33) {
+	if (profile === 'EH32' && target >= 17 && target <= 31) {
 		return target - 14;
 	}
 	if (profile === 'MIS3E') {
@@ -170,9 +171,6 @@ export function climateTargetIndex(series: string | undefined, target: unknown):
 		}
 		if (target >= 17 && target <= 28) {
 			return target - 14;
-		}
-		if (target === 30) {
-			return 19;
 		}
 	}
 }
@@ -217,6 +215,9 @@ export function resolveClimateAction(
 							: 'cool'
 						: 'off';
 		if (mode === 'off') {
+			if (key === 'airConditioning' && climateControlFeedback(key, status, series) !== true) {
+				return;
+			}
 			if (key === 'frontDefrostSwitch' && actual !== 'defrost') {
 				return;
 			}
