@@ -4,6 +4,7 @@ import {
 	observeTripCharging,
 	observeTripStatus,
 	parseTripStatistics,
+	resetTripObservation,
 	tripFuelTankLitres,
 	tripStatisticsValues,
 } from './trip-statistics';
@@ -38,7 +39,7 @@ describe('Trip statistics', () => {
 		);
 	}
 
-	it('computes observed trip, aggregate efficiency and split; restores tracker across restart', () => {
+	it('computes observed trip, aggregate efficiency and split; roundtrips tracker', () => {
 		let state = sample(emptyTripStatistics(), 0, 0, 0, 0, 60);
 		state = sample(state, 60, 2, 1, 0.2, 60);
 		state = parseTripStatistics(JSON.stringify(state));
@@ -81,6 +82,44 @@ describe('Trip statistics', () => {
 			null,
 		);
 		expect(older).to.equal(state);
+	});
+	it('invalidates split when a trip was missed while parked', () => {
+		let state = sample(emptyTripStatistics(), 0, 0, 0, 0);
+		state = sample(state, 60, 0, 2, 1);
+		expect(tripStatisticsValues(state, now + 60000)).to.include({
+			parkedEnergySinceLastCharge: null,
+			drivingEfficiencySinceLastCharge: null,
+		});
+	});
+	it('retains distance but invalidates electric efficiency after a charging observation gap', () => {
+		let state = sample(emptyTripStatistics(), 0, 0, 0, 0);
+		state = sample(state, 60, 2, 1, 0.2);
+		state = observeTripStatus(
+			state,
+			{ statusTime: now / 1000 + 90, basicVehicleStatus: { powerMode: 2, mileage: 10050, fuelLevelPrc: 50 } },
+			now + 90000,
+			60,
+			36,
+		);
+		state = sample(state, 120, 0, 10, 2);
+		expect(tripStatisticsValues(state, now + 120000)).to.include({
+			lastTripDistance: 10,
+			lastTripEfficiency: null,
+		});
+	});
+	it('retains completed trip but drops in-progress observations after restart', () => {
+		let state = sample(emptyTripStatistics(), 0, 0, 0, 0);
+		state = sample(state, 60, 2, 1, 0.2);
+		state = sample(state, 120, 0, 10, 2);
+		state = sample(state, 180, 2, 11, 2.2);
+		state = resetTripObservation(parseTripStatistics(JSON.stringify(state)));
+		expect(state).to.include({ previous: null, open: null, split: null, charge: null });
+		state = sample(state, 240, 0, 20, 4);
+		expect(tripStatisticsValues(state, now + 240000)).to.include({
+			lastTripDistance: 10,
+			lastTripEfficiency: 5,
+			parkedEnergySinceLastCharge: null,
+		});
 	});
 	it('suppresses charging data while charging or unknown and rejects malformed persisted data', () => {
 		const state = sample(emptyTripStatistics(), 0, 0, 10, 5, 50, 1);

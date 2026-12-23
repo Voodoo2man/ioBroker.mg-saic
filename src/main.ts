@@ -3,6 +3,7 @@ import {
 	observeTripCharging,
 	observeTripStatus,
 	parseTripStatistics,
+	resetTripObservation,
 	tripFuelTankLitres,
 	tripStatisticsValues,
 	tripStatisticsName,
@@ -2635,7 +2636,7 @@ class MgSaic extends utils.Adapter {
 				const saved = await this.getStateAsync(id);
 				await this.writeTripStatistics(
 					id.slice(0, -'.tracker'.length),
-					{ ...parseTripStatistics(saved?.ack ? saved.val : null), charge: null },
+					resetTripObservation(parseTripStatistics(saved?.ack ? saved.val : null)),
 					true,
 				);
 			}
@@ -3280,7 +3281,8 @@ class MgSaic extends utils.Adapter {
 		const next = {
 			...state,
 			charge: null,
-			previous: state.previous ? { ...state.previous, counters: null } : null,
+			previous: state.previous ? { ...state.previous, counters: null, soc: null } : null,
+			open: state.open ? { ...state.open, counters: null, soc: null } : null,
 			split: null,
 		};
 		await this.writeTripStatistics(root, next);
@@ -3429,7 +3431,7 @@ class MgSaic extends utils.Adapter {
 		await this.ensureVehicleChargingGroups(vehicle.vin);
 		await this.ensureBatteryCapacityStates(vehicle);
 		await this.tripTracker(vehicle.vin)
-			.then(({ root, state }) => this.writeTripStatistics(root, state, true))
+			.then(({ root, state }) => this.writeTripStatistics(root, resetTripObservation(state), true))
 			.catch(() => this.log.warn('Could not initialize trip statistics.'));
 		const commandsId = `${deviceId}.commands`;
 		await this.setObjectNotExistsAsync(commandsId, {

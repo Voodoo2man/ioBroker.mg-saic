@@ -55,6 +55,11 @@ export function emptyTripStatistics(): TripStatistics {
 	return { version: 1, charge: null, previous: null, open: null, last: null, split: null };
 }
 
+/** Drop incomplete observations across unobserved downtime, retaining the completed trip. */
+export function resetTripObservation(state: TripStatistics): TripStatistics {
+	return { ...emptyTripStatistics(), last: state.last };
+}
+
 function validCounters(value: any): value is Counters | null {
 	return value === null || (value && bounded(value.km) && bounded(value.kwh));
 }
@@ -234,15 +239,24 @@ export function observeTripStatus(
 			split = null;
 		}
 	}
-	if (open && current.charging) {
+	if (open && prev?.counters && current.counters && !delta) {
+		open = { ...open, counters: null };
+	}
+	if (open && (!charge || current.charging)) {
 		// Do not calculate efficiency across charging or unavailable charging samples.
 		open = { ...open, counters: null, soc: null };
+	}
+	if (open && (current.fuel === null || prev?.fuel === null || (prev?.fuel != null && current.fuel > prev.fuel))) {
+		open = { ...open, fuel: null };
 	}
 	if (connected && split && delta) {
 		if (prev.active || current.active) {
 			split = { ...split, km: split.km + delta.km, kwh: split.kwh + delta.kwh };
-		} else if (!current.active && delta.km === 0) {
+		} else if (!current.active && delta.km === 0 && current.odometer === prev.odometer) {
 			split = { ...split, parked: split.parked + delta.kwh };
+		} else {
+			// A trip or inconsistent counter was missed between parked reports.
+			split = null;
 		}
 	}
 	if (connected && prev.active && !current.active) {
