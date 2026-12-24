@@ -184,7 +184,7 @@ The adapter is published on npm and available from ioBroker's Stable adapter rep
 </a>
 
 ## Changelog
-### **WORK IN PROGRESS**
+### 0.8.0 (2026-12-24)
 
 - (Voodoo2man) Added model-aware climate and heating controls, optional window/tailgate commands, and tyre pressure warnings.
 - (Voodoo2man) Added observed trip and since-charge energy statistics without extra vehicle requests.
@@ -211,10 +211,6 @@ The adapter is published on npm and available from ioBroker's Stable adapter rep
 ### 0.4.0 (2026-12-01)
 
 - (Voodoo2man) Added five fixed power-saving profiles and a runtime selector that applies them, clarified polling timestamp displays, and documented polling behavior and diagnostics.
-
-### 0.3.0 (2026-11-28)
-
-- (Voodoo2man) Reported SAIC API acceptance and success results for commands through text and boolean feedback states.
 
 Older changelog entries are available in [CHANGELOG_OLD.md](CHANGELOG_OLD.md).
 

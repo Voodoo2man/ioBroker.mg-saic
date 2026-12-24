@@ -1,4 +1,8 @@
 # Changelog archive
+## 0.3.0 (2026-11-28)
+
+- (Voodoo2man) Reported SAIC API acceptance and success results for commands through text and boolean feedback states.
+
 ## 0.2.0 (2026-11-28)
 
 - (Voodoo2man) Moved iSmart credentials to ioBroker's credential store; existing users must create a new Login/Password credential and re-enter their login details.

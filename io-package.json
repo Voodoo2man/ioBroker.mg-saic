@@ -1,8 +1,21 @@
 {
   "common": {
     "name": "mg-saic",
-    "version": "0.7.0",
+    "version": "0.8.0",
     "news": {
+      "0.8.0": {
+        "en": "Added model-aware climate and heating controls, optional window/tailgate commands, and tyre pressure warnings.\nAdded observed trip and since-charge energy statistics without extra vehicle requests.\nAdded vehicle information and controls to ioBroker Device Manager.",
+        "de": "Modellgerechte Klima- und Heizungssteuerung, optionale Fenster-/Heckklappensteuerung und Reifendruckwarnung hinzugefügt.\nStatistik der beobachteten Fahrten und Ladezeit ohne Fahrzeuganfragen hinzugefügt.\nFahrzeugdaten und -steuerung im ioBroker Device Manager hinzugefügt.",
+        "ru": "Добавлены элементы управления климатом и отоплением с учетом модели, дополнительные команды управления окном и задней дверью и предупреждения о давлении в шинах.\nДобавлена статистика наблюдаемых поездок и энергии с момента зарядки без дополнительных запросов на транспортные средства.\nДобавлена информация об автомобиле и элементы управления в диспетчер устройств IOBroker.",
+        "pt": "Adição de controles de temperatura e aquecimento, comandos opcionais de janela/porta e avisos de pressão dos pneus.\nForam adicionadas estatísticas de viagem e energia sem pedidos extras de veículo.\nAdicionou dados e controles do veículo ao IOBroker Device Manager.",
+        "nl": "Modelbewuste klimaat- en verwarmingsregelaars, optionele raam-/achterklepopdrachten en waarschuwingen voor de bandenspanning toegevoegd.\nStatistieken over de geobserveerde ritten en sinds de oplading toegevoegd zonder dat er extra voertuigen hoeven te worden aangevraagd.\nVoertuiginformatie en bedieningselementen toegevoegd aan ioBroker Device Manager.",
+        "fr": "Ajout de commandes de climatisation et de chauffage adaptées au modèle, de vitres et de hayon en option et de pression des pneus.\nAjout de statistiques d'énergie parcourue et depuis la recharge, sans demander de véhicule supplémentaire.\nInformations et commandes du véhicule ajoutées à IOBroker Device Manager.",
+        "it": "Aggiunti climatizzatori e riscaldabili, comandi opzionali per finestrini e avvisi sulla pressione dei pneumatici.\nAggiunte statistiche sui viaggi e sull'energia da carica senza bisogno di auto extra.\nAggiunti dati e comandi sui veicoli a IOBroker Device Manager.",
+        "es": "Se han añadido controles de climatización y calefacción según el modelo, comandos opcionales para ventanillas y neumáticos.\nSe han añadido estadísticas de viajes observados y energía sin solicitar más vehículos.\nHa añadido información y controles del vehículo a ioBroker Device Manager.",
+        "pl": "Dodano dostosowane do modelu sterowanie klimatem i ogrzewaniem, opcjonalne polecenia szyba/tylnej klapy oraz ostrzeżenia o ciśnieniu w oponach.\nDodano obserwowane statystyki dotyczące podróży i energii od momentu naładowania bez dodatkowych żądań pojazdu.\nDodano informacje o pojeździe i elementy sterujące do Menedżera urządzeń iOBroker.",
+        "uk": "Додано регулятори клімату та опалення з урахуванням моделі, додаткові команди вікон/дверей багажника та попередження про тиск у шині.\nДодана статистика спостережуваної поїздки та зарядки енергії без додаткових запитів на транспортний засіб.\nДодана інформація про транспортний засіб та елементи керування до IObroker Device Manager.",
+        "zh-cn": "增加了模型感知型气候和加热控制、可选的车窗/后挡板命令和轮胎压力警告。\n添加了观测到的行程和充电后的能量统计信息，无需额外车辆申请。\n向 ioBroker 设备管理器添加了车辆信息和控件。"
+      },
       "0.7.0": {
         "en": "Reported repeated iSmart login rejection in ioBroker Admin System Health.\n\nAdded a validated EU MG4 state-of-charge fallback and retained the last known reading with a stale indicator.\nCorrected connection and pending-setting error handling and prevented overlapping capacity-editor refreshes and misleading save confirmations.",
         "de": "Wiederholte iSmart-Anmeldeablehnungen werden in der ioBroker Admin-Systemdiagnose gemeldet.\nValidierte Ersatzberechnung des Akkuladestands für den EU-MG4 hinzugefügt; der letzte bekannte Wert bleibt mit einer Kennzeichnung als veraltet erhalten.\nFehlerbehandlung für Verbindungen und ausstehende Einstellungen korrigiert; überlappende Aktualisierungen des Kapazitätseditors und irreführende Speicherbestätigungen verhindert.",
@@ -80,19 +93,6 @@
         "pl": "Dane uwierzytelniające iSmart przeniesiono do magazynu poświadczeń ioBroker; obecni użytkownicy muszą utworzyć nowe poświadczenie Login/Password i ponownie wprowadzić dane logowania.",
         "uk": "Облікові дані iSmart перенесено до сховища облікових даних ioBroker; наявні користувачі мають створити новий запис Login/Password і повторно ввести дані для входу.",
         "zh-cn": "已将iSmart凭据移至IOBroker的凭据存储库；现有用户必须创建新的登录/密码凭据并重新输入其登录详细信息。"
-      },
-      "0.1.4": {
-        "en": "Corrected command-response validation, status values, charging-field handling, vehicle ID reuse, and cloud polling intervals; removed the non-informative vehicle name state.",
-        "de": "Befehlsüberprüfung, Statuswerte, Ladefeldverwaltung, Fahrzeug-ID-Wiederverwendung und Cloud-Abfrageintervalle korrigiert; unaussagekräftiger Fahrzeugname entfernt.",
-        "ru": "Исправлена проверка ответа на команды, значения состояния, обработка полей зарядки, повторное использование идентификаторов транспортного средства и интервалы опроса в облаке; удалено неинформативное состояние названия транспортного средства.",
-        "pt": "Corrigiu a validação do comando, os valores de status, o controle do campo de carga, a reutilização da ID e os intervalos de pesquisa na nuvem; removeu o nome não informativo.",
-        "nl": "Gecorrigeerde validatie van commando's en reacties, statuswaarden, afhandeling van laadvelden, hergebruik van voertuig-ID's en polling-intervallen in de cloud; de niet-informatieve status van de voertuignaam is verwijderd.",
-        "fr": "Correction de la validation des commandes, des valeurs d'état, de la gestion des champs de recharge, de la réutilisation de l'identifiant du véhicule et des interrogations sur le cloud ; suppression du nom non informatif.",
-        "it": "Corretta convalida comando-risposta, valori di stato, gestione dei campi di ricarica, riuso dell'ID del veicolo e intervalli di cloud polling; rimosso il nome non informativo.",
-        "es": "Se corrigió la validación de la respuesta al comando, los valores de estado, el manejo del campo de carga, la reutilización del ID del vehículo y los intervalos de sondeo en la nube; se eliminó el estado no informativo del nombre del vehículo",
-        "pl": "Poprawiono walidację poleceń i odpowiedzi, wartości stanu, obsługę pola ładowania, ponowne wykorzystanie identyfikatora pojazdu i interwały ankietowania w chmurze; usunięto nieinformacyjny stan nazwy pojazdu.",
-        "uk": "Виправлена перевірка відповідей команд, значення стану, обробка поля зарядки, повторне використання ідентифікатора транспортного засобу та інтервали хмарного опитування; видалено неінформативний стан назви транспортного засобу.",
-        "zh-cn": "更正了命令响应验证、状态值、充电字段处理、车辆 ID 重复使用和云轮询间隔；删除了非信息性车辆名称状态。"
       }
     },
     "titleLang": {
