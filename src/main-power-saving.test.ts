@@ -603,8 +603,8 @@ describe('vehicle polling diagnostic timestamps', () => {
 			const common = runtimeObjects.get(`${rootId}.${id}`)?.common as Record<string, unknown>;
 			expect(common, id).not.to.have.property('unit');
 		}
-		expect((runtimeObjects.get(`${rootId}.lastLiveUpdate`)?.common as Record<string, unknown>).unit).to.equal('ms');
-		expect((runtimeObjects.get(`${rootId}.dataAge`)?.common as Record<string, unknown>).unit).to.equal('s');
+		expect(runtimeObjects.get(`${rootId}.lastLiveUpdate`)?.common).to.have.property('unit', 'ms');
+		expect(runtimeObjects.get(`${rootId}.dataAge`)?.common).to.have.property('unit', 's');
 	});
 });
 
