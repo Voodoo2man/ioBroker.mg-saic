@@ -1,6 +1,6 @@
 {
-	"typescript.tsdk": "node_modules/typescript/lib",
-	"eslint.enable": true,
+	"editor.defaultFormatter": "oxc.oxc-vscode",
+	"typescript.experimental.useTsgo": true,
 	"json.schemas": [
 		{
 			"fileMatch": [

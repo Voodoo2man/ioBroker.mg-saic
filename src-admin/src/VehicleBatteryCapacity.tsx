@@ -94,7 +94,12 @@ type MessageKey =
 	| 'profileHelp'
 	| 'rejected';
 type CapacitySourceKey =
-	'sourceManual' | 'sourceProfile' | 'sourceUnresolved' | 'sourceUnknown' | 'sourceConflict' | 'sourceApi';
+	| 'sourceManual'
+	| 'sourceProfile'
+	| 'sourceUnresolved'
+	| 'sourceUnknown'
+	| 'sourceConflict'
+	| 'sourceApi';
 interface CapacitySourcePresentation {
 	key: CapacitySourceKey;
 	url?: string;

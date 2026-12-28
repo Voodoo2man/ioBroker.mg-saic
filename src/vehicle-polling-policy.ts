@@ -1,7 +1,13 @@
 import { isVehicleStatusTimestampValid } from './saic-client';
 
 export type VehiclePollingState =
-	'unknown' | 'active' | 'driving' | 'charging' | 'afterShutdown' | 'parked' | 'unreachable';
+	| 'unknown'
+	| 'active'
+	| 'driving'
+	| 'charging'
+	| 'afterShutdown'
+	| 'parked'
+	| 'unreachable';
 
 export type VehiclePollingSource = 'live' | 'cache' | 'event' | 'unknown';
 
